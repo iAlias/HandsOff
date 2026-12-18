@@ -18,6 +18,8 @@ use super::{Brain, BrainEvent, BrainInput, Ctx, Input, ModelError, Output, Profi
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum MotorMode {
     Direct,
+    /// Named targets resolve through the OS accessibility tree.
+    Accessible,
     Grounded,
     #[default]
     Unspecified,

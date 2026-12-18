@@ -1,6 +1,11 @@
 #[path = "models_motor_fixtures.rs"]
 pub mod fixture;
 
+use futures::{
+    FutureExt, StreamExt,
+    future::BoxFuture,
+    stream::{self, BoxStream},
+};
 use handsoff::{
     bench,
     desktop::{
@@ -11,11 +16,6 @@ use handsoff::{
         Brain, BrainEvent, BrainInput, Check, Ctx, Input, ModelBundle, ModelCapabilities,
         ModelError, OsPredicate, Output, Pcm, Speech, SpeechEvent, Verdict, motor, verify,
     },
-};
-use futures::{
-    FutureExt, StreamExt,
-    future::BoxFuture,
-    stream::{self, BoxStream},
 };
 use std::{
     path::Path,

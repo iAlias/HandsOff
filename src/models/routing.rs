@@ -30,6 +30,10 @@ impl RoutingConfig {
     /// Prefer duplex speech for voice sessions and fast chat for typed commands.
     pub fn interactive(text_only: bool) -> Self {
         let mut config = Self::default();
+        // On Windows, resolve named controls through UI Automation first.
+        if crate::desktop::accessibility::available() {
+            config.routing.motor = "accessible".into();
+        }
         for (name, adapter) in [("fast", "deepseek-chat"), ("live", "gemini-live")] {
             let profile = ProfileConfig::new(adapter);
             if profile.credential_env().is_some_and(credential_present) {
@@ -77,7 +81,9 @@ impl RoutingConfig {
 
     fn profile(&self, name: &str) -> Result<ProfileConfig, ModelError> {
         match name {
-            "disabled" | "passthrough" | "direct" | "os" => Ok(ProfileConfig::new(name)),
+            "disabled" | "passthrough" | "direct" | "accessible" | "os" => {
+                Ok(ProfileConfig::new(name))
+            }
             _ => self
                 .profiles
                 .get(name)
@@ -301,6 +307,7 @@ pub fn build_models(config: &RoutingConfig) -> Result<ModelBundle, ModelError> {
 
     let motor_mode = match motor_route.profile.adapter.as_str() {
         "direct" => brain::MotorMode::Direct,
+        "accessible" => brain::MotorMode::Accessible,
         "openai-grounding" | "vla-msgpack" => brain::MotorMode::Grounded,
         _ => brain::MotorMode::Unspecified,
     };

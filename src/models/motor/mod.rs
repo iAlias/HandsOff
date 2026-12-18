@@ -21,10 +21,15 @@ pub(super) mod vision;
 /// or restrict an image request with `{"query": "...", "roi": Rect}`.
 pub fn build(profile: &ProfileConfig, api_key: Option<&str>) -> Result<Arc<dyn Motor>, ModelError> {
     match profile.adapter.as_str() {
-        "direct" => Ok(Arc::new(Grounder(None))),
-        "openai-grounding" => Ok(Arc::new(Grounder(Some(vision::Http::chat(
-            profile, api_key,
-        )?)))),
+        "direct" => Ok(Arc::new(Grounder::default())),
+        "accessible" => Ok(Arc::new(Grounder {
+            vision: None,
+            accessible: true,
+        })),
+        "openai-grounding" => Ok(Arc::new(Grounder {
+            vision: Some(vision::Http::chat(profile, api_key)?),
+            accessible: true,
+        })),
         "vla-msgpack" => Ok(Arc::new(dexter::Dexter::new(profile, api_key)?)),
         other => Err(ModelError::Config(format!(
             "Unknown motor adapter: {other}"
@@ -62,8 +67,13 @@ fn valid_point(point: NormPoint) -> bool {
     (0.0..=1.0).contains(&point.x) && (0.0..=1.0).contains(&point.y)
 }
 
-#[derive(Clone)]
-struct Grounder(Option<vision::Http>);
+/// Resolves targets: explicit points first, then the OS accessibility tree
+/// (when `accessible`), then a vision grounding model (when configured).
+#[derive(Clone, Default)]
+pub(crate) struct Grounder {
+    vision: Option<vision::Http>,
+    accessible: bool,
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -142,11 +152,22 @@ impl Grounder {
         for target in targets {
             let (point, bounds) = if let Some(location) = resolve_explicit(&target, obs.bounds)? {
                 location
-            } else if let (Some(client), Target::Query(query)) = (&self.0, target) {
-                let Some(location) = grounding::locate(client, &obs, &query).await? else {
-                    return Ok(missing());
+            } else if let Target::Query(query) = target {
+                let by_name = if self.accessible {
+                    crate::desktop::accessibility::locate(query.clone(), obs.bounds).await
+                } else {
+                    None
                 };
-                location
+                if let Some(bounds) = by_name {
+                    (center(bounds, obs.bounds)?, Some(bounds))
+                } else if let Some(client) = &self.vision {
+                    let Some(location) = grounding::locate(client, &obs, &query).await? else {
+                        return Ok(missing());
+                    };
+                    location
+                } else {
+                    return Ok(missing());
+                }
             } else {
                 return Ok(missing());
             };
@@ -171,12 +192,12 @@ impl Motor for Grounder {
         observations: Input<Observation>,
     ) -> Output<MotorEvent> {
         telemetry::record(|trace| {
-            trace.adapter = Some(if self.0.is_some() {
-                "openai-grounding"
-            } else {
-                "direct"
+            trace.adapter = Some(match (&self.vision, self.accessible) {
+                (Some(_), _) => "openai-grounding",
+                (None, true) => "accessible",
+                (None, false) => "direct",
             });
-            trace.model = self.0.as_ref().and_then(|client| client.model.clone());
+            trace.model = self.vision.as_ref().and_then(|client| client.model.clone());
         });
         let grounder = self.clone();
         stream::once(async move {

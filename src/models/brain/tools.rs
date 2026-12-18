@@ -44,6 +44,9 @@ pub(super) fn declarations(motor: super::MotorMode) -> Vec<Value> {
         super::MotorMode::Grounded => {
             r#"Provide an object with a short query naming only the visible control label (2-4 words, e.g. Issues tab, without surrounding landmarks). A grounding model locates the target. Reserve point coordinates for explicit or unlabeled locations."#
         }
+        super::MotorMode::Accessible => {
+            r#"Prefer {"query":"Save"} with the control's exact visible label (1-4 words, optionally followed by its kind, e.g. Issues tab or Search field); the system finds it by name, which is more precise than coordinates. Use {"point":{"x":0.75,"y":0.2}} only for unlabeled spots such as canvas positions, or after a query was not found."#
+        }
         super::MotorMode::Direct => {
             r#"Use {"point":{"x":0.75,"y":0.2}} with normalized screen coordinates for a clearly visible target. Text grounding is unavailable."#
         }

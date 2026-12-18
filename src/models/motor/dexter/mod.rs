@@ -272,7 +272,7 @@ impl Motor for Dexter {
                 query: Target::Point(_)
             }
         ) {
-            return super::Grounder(None).run(ctx, goal, observations);
+            return super::Grounder::default().run(ctx, goal, observations);
         }
         let client = self.clone();
         stream::once(async move {

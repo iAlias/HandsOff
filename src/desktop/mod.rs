@@ -9,6 +9,7 @@ use thiserror::Error;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
+pub mod accessibility;
 mod driver;
 pub mod fake;
 mod geometry;

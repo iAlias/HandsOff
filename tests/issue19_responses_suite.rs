@@ -1,6 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use futures::{SinkExt, StreamExt, TryStreamExt, stream};
 use handsoff::{
     control::{Action, Envelope, ResultMsg, Update},
     desktop::{Observation, Rect},
@@ -10,7 +11,6 @@ use handsoff::{
         speech,
     },
 };
-use futures::{SinkExt, StreamExt, TryStreamExt, stream};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},

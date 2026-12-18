@@ -5,18 +5,18 @@ use std::sync::{
 };
 use std::time::Duration;
 
+use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
+use futures::{
+    StreamExt,
+    future::BoxFuture,
+    stream::{self, BoxStream},
+};
 use handsoff::{
     audio::{AudioBackend, AudioError},
     control::{ControlConfig, ControlHandle, ControlStatus, Envelope, start_control},
     desktop::*,
     models::*,
     overlay::*,
-};
-use futures::channel::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use futures::{
-    StreamExt,
-    future::BoxFuture,
-    stream::{self, BoxStream},
 };
 use image::RgbaImage;
 use tokio::time::Instant;

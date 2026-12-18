@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use futures::{FutureExt, StreamExt};
 #[cfg(target_os = "linux")]
 use handsoff::desktop::DesktopBackend;
 use handsoff::{
@@ -17,7 +18,6 @@ use handsoff::{
     },
     overlay::{self, PillState, Scene},
 };
-use futures::{FutureExt, StreamExt};
 use serde::Serialize;
 use tokio::{process::Command, time::timeout};
 use url::Url;

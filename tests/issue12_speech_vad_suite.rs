@@ -1,7 +1,7 @@
 use std::{sync::Arc, time::Duration};
 
-use handsoff::models::{Ctx, ProfileConfig, Speech, SpeechEvent, speech};
 use futures::{StreamExt, TryStreamExt, channel::mpsc::unbounded, stream};
+use handsoff::models::{Ctx, ProfileConfig, Speech, SpeechEvent, speech};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
