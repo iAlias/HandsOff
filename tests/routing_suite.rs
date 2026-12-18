@@ -967,3 +967,15 @@ async fn target_guidance_follows_the_selected_motor() {
         }
     }
 }
+
+#[test]
+fn windows_profile_uses_the_accessible_motor() {
+    let mut config = RoutingConfig::from_file("handsoff.windows.toml").unwrap();
+    assert_eq!(config.routing.motor, "accessible");
+    assert_eq!(config.routing.brain, "fast");
+    // A non-secret variable stands in for the key; nothing connects.
+    config.profiles.get_mut("fast").unwrap().api_key_env = Some("CARGO_PKG_NAME".into());
+    let caps = build_models(&config).unwrap().capabilities;
+    assert!(!caps.continuous_motor);
+    assert!(!caps.visual_verification);
+}

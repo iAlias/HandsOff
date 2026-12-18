@@ -1,0 +1,15 @@
+# Windows setup: DeepSeek plans, UI Automation finds controls by name.
+# Run with:  handsoff run --text-only --config handsoff.windows.toml
+# Put DEEPSEEK_API_KEY=... in %USERPROFILE%\.config\handsoff\env
+[routing]
+speech = "disabled"
+brain = "fast"
+motor = "accessible"
+verify = "os"
+
+[profiles.fast]
+adapter = "deepseek-chat"
+# Use the model id from DeepSeek's API docs for the model you want.
+model = "deepseek-chat"
+thinking = false
+api_key_env = "DEEPSEEK_API_KEY"

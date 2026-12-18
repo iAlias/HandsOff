@@ -1095,3 +1095,28 @@ async fn unsolicited_actions_are_rejected_even_when_the_capture_stream_is_idle()
     ));
     server.await.unwrap();
 }
+
+#[tokio::test]
+async fn accessible_motor_reports_a_missing_named_target_without_a_backend() {
+    // Off Windows there is no accessibility backend and no vision fallback,
+    // so a query must end as TargetNotFound, never as a guessed point.
+    if handsoff::desktop::accessibility::available() {
+        return;
+    }
+    let motor = motor::build(&profile("accessible", None), None).unwrap();
+    let events: Vec<_> = motor
+        .run(
+            ctx(),
+            locate("Save button"),
+            stream::iter([observation(7)]).boxed(),
+        )
+        .try_collect()
+        .await
+        .unwrap();
+    assert_eq!(
+        events.last(),
+        Some(&MotorEvent::Finished {
+            status: MotorStatus::TargetNotFound
+        })
+    );
+}
