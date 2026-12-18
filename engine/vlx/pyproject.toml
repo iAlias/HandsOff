@@ -1,0 +1,21 @@
+[project]
+name = "handsoff-vlx"
+version = "0.1.0"
+requires-python = "==3.12.*"
+dynamic = ["dependencies"]
+
+[tool.setuptools.packages.find]
+include = ["handsoff_vlx*"]
+
+[tool.setuptools.dynamic]
+dependencies = {file = ["requirements.txt"]}
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "--import-mode=importlib"
+markers = ["gpu: real local VLX-Decide checkpoint and CUDA device (opt in with HANDSOFF_RUN_GPU_TESTS=1)"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 96
