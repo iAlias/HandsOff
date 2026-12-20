@@ -166,6 +166,7 @@ impl Cli {
             None if matches!(self.command, Command::Run { .. } | Command::Doctor { .. }) => {
                 RoutingConfig::interactive(text_only)
             }
+            None if matches!(self.command, Command::Mcp { .. }) => RoutingConfig::local(),
             None => RoutingConfig::default(),
         };
         if text_only {
@@ -544,6 +545,27 @@ fn appkit_only_starts_for_commands_that_use_the_hud() {
     assert!(!needs_appkit(&["handsoff", "mcp", "--print-config"]));
     assert!(!needs_appkit(&["handsoff", "run", "--headless"]));
     assert!(needs_appkit(&["handsoff", "doctor"]));
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    #[test]
+    fn mcp_without_a_config_clicks_by_name_where_the_platform_can() {
+        let routes = Cli::parse_from(["handsoff", "mcp"])
+            .routes()
+            .unwrap()
+            .routing;
+        let expected = if handsoff::desktop::accessibility::available() {
+            "accessible"
+        } else {
+            "direct"
+        };
+        assert_eq!(routes.motor, expected);
+        // MCP clients bring their own model: none is configured here.
+        assert_eq!(routes.brain, "disabled");
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]

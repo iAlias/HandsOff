@@ -27,13 +27,19 @@ impl Default for RoutingConfig {
 }
 
 impl RoutingConfig {
-    /// Prefer duplex speech for voice sessions and fast chat for typed commands.
-    pub fn interactive(text_only: bool) -> Self {
+    /// No model at all, but named controls resolve where the OS can (Windows,
+    /// through UI Automation).
+    pub fn local() -> Self {
         let mut config = Self::default();
-        // On Windows, resolve named controls through UI Automation first.
         if crate::desktop::accessibility::available() {
             config.routing.motor = "accessible".into();
         }
+        config
+    }
+
+    /// Prefer duplex speech for voice sessions and fast chat for typed commands.
+    pub fn interactive(text_only: bool) -> Self {
+        let mut config = Self::local();
         for (name, adapter) in [("fast", "deepseek-chat"), ("live", "gemini-live")] {
             let profile = ProfileConfig::new(adapter);
             if profile.credential_env().is_some_and(credential_present) {
