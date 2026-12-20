@@ -113,3 +113,34 @@ fn finds_a_real_window_by_its_accessible_name() {
     let bounds = best_match("handsoff probe", &elements, screen).expect("match");
     assert!(bounds.width > 0 && bounds.height > 0);
 }
+
+/// Saves a window's tree for the matcher tests, and times both lookups:
+/// HANDSOFF_HWND=<handle> HANDSOFF_OUT=tree.json cargo test --test accessibility_windows record -- --ignored --nocapture
+/// Names can hold private text (titles, file names): read the file before sharing it.
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore = "needs a window to record"]
+fn record_window_tree() {
+    use handsoff::desktop::accessibility::{ELEMENT_LIMIT, uia};
+    use std::time::Instant;
+    use windows::Win32::Foundation::HWND;
+
+    let handle: isize = std::env::var("HANDSOFF_HWND").unwrap().parse().unwrap();
+    let window = Some(HWND(handle as _));
+    // The first call also starts the automation thread.
+    uia::collect(window, 1).unwrap();
+    let start = Instant::now();
+    let elements = uia::collect(window, ELEMENT_LIMIT).unwrap();
+    let full = start.elapsed();
+    let name = &elements.last().expect("an empty tree").name;
+    let start = Instant::now();
+    let exact = uia::collect_named(window, name).unwrap();
+    println!(
+        "{} elements: full walk {full:?}, exact name {:?} ({} found)",
+        elements.len(),
+        start.elapsed(),
+        exact.len()
+    );
+    let path = std::env::var("HANDSOFF_OUT").unwrap();
+    std::fs::write(path, serde_json::to_string_pretty(&elements).unwrap()).unwrap();
+}

@@ -11,6 +11,8 @@
 
 use std::{cmp::Ordering, time::Duration};
 
+use serde::{Deserialize, Serialize};
+
 use super::{NormPoint, Rect};
 
 /// Upper bound on elements read from one window. Large browser pages can
@@ -21,7 +23,7 @@ pub const ELEMENT_LIMIT: usize = 6000;
 /// A query that takes longer than this falls back to the next strategy.
 pub const LOOKUP_TIMEOUT: Duration = Duration::from_millis(1500);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Role {
     Button,
     Field,
@@ -88,7 +90,7 @@ impl Role {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Element {
     pub name: String,
     pub role: Role,
@@ -295,7 +297,7 @@ pub fn find(query: &str, within: Rect) -> Option<Rect> {
 /// Blocking.
 fn matching(query: &str) -> Vec<Element> {
     #[cfg(target_os = "windows")]
-    if let Ok(exact) = uia::collect_named(query)
+    if let Ok(exact) = uia::collect_named(None, query)
         && exact.iter().any(|e| e.enabled && e.role.interactive())
     {
         return exact;
@@ -510,9 +512,10 @@ pub mod uia {
 
     /// Only the elements of the foreground window called exactly `name`,
     /// ignoring case. Much cheaper than reading the whole tree.
-    pub fn collect_named(name: &str) -> Result<Vec<Element>, String> {
+    pub fn collect_named(window: Option<HWND>, name: &str) -> Result<Vec<Element>, String> {
+        let window = window.map(|w| w.0 as isize);
         let name = name.to_owned();
-        on_worker(move |automation| walk(automation, None, Some(&name), ELEMENT_LIMIT))
+        on_worker(move |automation| walk(automation, window, Some(&name), ELEMENT_LIMIT))
     }
 
     /// The element under a screen pixel, or the focused one for `None`.
@@ -861,5 +864,80 @@ mod tests {
             best_match("recent files", &phrase, SCREEN),
             Some(rect(0, 0, 90, 20))
         );
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use super::*;
+    use proptest::{collection::vec, prelude::*};
+
+    fn any_rect() -> impl Strategy<Value = Rect> {
+        // Window positions from broken providers reach the extremes.
+        let origin = prop_oneof![-5000i32..5000, any::<i32>()];
+        let size = prop_oneof![0u32..5000, any::<u32>()];
+        (origin.clone(), origin, size.clone(), size).prop_map(|(x, y, width, height)| Rect {
+            x,
+            y,
+            width,
+            height,
+        })
+    }
+
+    fn any_element() -> impl Strategy<Value = Element> {
+        let role = prop_oneof![
+            Just(Role::Button),
+            Just(Role::Field),
+            Just(Role::Text),
+            Just(Role::Window)
+        ];
+        // A few shared words, so ties and partial matches actually happen.
+        let name = prop_oneof!["(save|file|all|x){0,4}( (save|file|all)){0,3}", "\\PC{0,20}"];
+        (name, role, any_rect(), any::<bool>()).prop_map(|(name, role, bounds, enabled)| Element {
+            name,
+            role,
+            bounds,
+            enabled,
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn normalizing_is_stable_and_single_spaced(text in "\\PC{0,60}") {
+            let once = normalize(&text);
+            prop_assert_eq!(&normalize(&once), &once);
+            prop_assert!(!once.starts_with(' ') && !once.ends_with(' ') && !once.contains("  "));
+        }
+
+        #[test]
+        fn a_name_scores_full_against_itself_and_nothing_scores_outside_the_scale(
+            name in "\\PC{0,40}",
+            query in "\\PC{0,40}",
+        ) {
+            let (name, query) = (normalize(&name), normalize(&query));
+            prop_assert_eq!(name_score(&name, &name), if name.is_empty() { 0 } else { 100 });
+            prop_assert!([0, 40, 60, 75, 85, 100].contains(&name_score(&name, &query)));
+        }
+
+        #[test]
+        fn typos_read_the_same_both_ways(a in "[a-z0-9]{0,9}", b in "[a-z0-9]{0,9}") {
+            prop_assert_eq!(typo(&a, &b), typo(&b, &a));
+            prop_assert_eq!(close(&a, &b), close(&b, &a));
+        }
+
+        #[test]
+        fn matching_never_panics_and_answers_inside_the_screen(
+            query in prop_oneof!["(save|file|all|sva|button| ){0,5}", "\\PC{0,30}"],
+            elements in vec(any_element(), 0..12),
+            within in any_rect(),
+        ) {
+            let found = best_matches(&query, &elements, within);
+            for element in &found {
+                prop_assert_eq!(intersect(element.bounds, within), Some(element.bounds));
+                prop_assert!(elements.iter().any(|e| e.name == element.name));
+                describe(Some(1), element, within);
+            }
+            prop_assert_eq!(best_match(&query, &elements, within).is_some(), found.len() == 1);
+        }
     }
 }
