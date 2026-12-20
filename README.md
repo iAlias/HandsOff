@@ -2,52 +2,92 @@
 
 **Use your computer by voice or text. HandsOff sees the screen and clicks for you.**
 
-A single native Rust binary for Windows, Linux and macOS. No Electron, no account. It works with any model: DeepSeek, Gemini Live, Ollama, or any OpenAI-compatible API. And it plugs into Claude Code, Codex or Cursor through MCP.
+[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-0078d4)](#install)
+[![Rust](https://img.shields.io/badge/Rust-1.89%2B-dea584)](https://www.rust-lang.org/)
+[![Version](https://img.shields.io/badge/version-0.4.0-orange)](Cargo.toml)
+[![CI](https://github.com/iAlias/HandsOff/actions/workflows/ci.yml/badge.svg)](https://github.com/iAlias/HandsOff/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-green)](#license)
 
-HandsOff is a fork of [DeskDive](https://github.com/lymvista/DeskDive). It adds one thing that makes Windows work much better: **it clicks controls by name, not by guessing pixels.**
+[![Buy me a coffee](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/ialias)
 
-[Italiano](#italiano) · [Install](#install) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Safety](#safety) · [MCP](#use-it-from-coding-agents-mcp) · [Credits](#credits)
+🇮🇹 [Leggi in italiano](README.it.md)
+
+A single native Rust binary. No Electron, no account. It works with any model
+(DeepSeek, Gemini Live, Ollama, any OpenAI-compatible API) and plugs into
+Claude Code, Codex or Cursor through MCP.
+
+HandsOff is a fork of [DeskDive](https://github.com/lymvista/DeskDive). Its
+focus is Windows: **it clicks controls by name instead of guessing pixels**,
+and it judges what a click would really press before doing it.
+
+> [!IMPORTANT]
+> Early software that moves your mouse and types on your keyboard. Start on a
+> computer where a wrong click can't do harm, try [`--dry-run`](#dry-run) first,
+> and watch the sessions.
+
+---
+
+## Contents
+
+- [What HandsOff adds](#what-handsoff-adds)
+- [Install](#install)
+- [Quick start](#quick-start)
+- [How it works](#how-it-works)
+- [Instant commands](#instant-commands)
+- [Safety](#safety)
+- [Dry run](#dry-run)
+- [Use it from coding agents (MCP)](#use-it-from-coding-agents-mcp)
+- [Known limitations](#known-limitations)
+- [Development](#development)
+- [Credits](#credits)
+- [License](#license)
 
 ---
 
 ## What HandsOff adds
 
-**Click by name on Windows (UI Automation).** When the model asks to click "Save" or "Search field", HandsOff reads the foreground window's UI Automation tree and clicks the real control. It doesn't estimate coordinates from a downscaled screenshot. It is more precise and it costs no extra model call. When no control matches, it falls back to the vision grounder if you configured one. If you didn't, it says the control wasn't found. It never guesses.
+All of these need the UI Automation tree, so they work on **Windows**, except
+the Italian commands and the dry run.
 
-- On by default for interactive and MCP sessions on Windows (`motor = "accessible"`).
-- One cached tree walk per lookup, capped at 6,000 elements and 1.5 s.
-- Password fields are never read. Only names, roles, positions and enabled state are collected.
-- Matching is tested on every OS. An end-to-end test drives a real Win32 window on Windows CI.
+| Feature | What it does |
+|---|---|
+| **Click by name** | "Save" or "Search field" clicks the real control of the foreground window. No coordinate guessing, no extra model call. |
+| **No guessing** | Two controls called "Search"? Nothing is clicked: you get the numbered candidates, and "Search button" or `#3` picks one. |
+| **Forgiving names** | A one-letter typo ("Impostazoni") or a skipped "the"/"con" still matches. Short words and numbers must be exact, so "Turn on" never becomes "Turn off". |
+| **Numbered controls** | Agents get a `controls` list such as `#1 button “Salva” (0.11,0.06)` and can answer with just `#1`. |
+| **Contextual gate** | "OK" inside a "Delete the file?" dialog is held for **Confirm**, whether it is clicked by name, by point or with Enter. |
+| **Dry run** | See what would be clicked and typed. Nothing is sent. |
+| **Italian** | Destructive words, instant commands and `apri <url>`. |
 
-**A ready Windows profile.** `handsoff.windows.toml` pairs DeepSeek with click-by-name.
+Password fields are never read: only names, roles, positions and the enabled
+state are collected.
 
-Everything else comes from DeskDive: fast local capture and input, the click-through HUD, instant stop, the review gate for destructive actions, model routing and the MCP server.
+`handsoff.windows.toml` is a ready profile that pairs DeepSeek with click by
+name. Everything else comes from DeskDive: fast local capture and input, the
+click-through HUD, instant stop, the review gate, model routing and the MCP
+server.
 
 ## Install
 
-### Windows (PowerShell)
-
-```powershell
-irm https://raw.githubusercontent.com/iAlias/handsoff/main/scripts/install.ps1 | iex
-```
-
-Binaries aren't Authenticode-signed yet. If SmartScreen asks, click **More info → Run anyway**.
-
-### Linux or macOS
+There is **no published release yet**, so install from source. You need
+[Rust 1.89+](https://rustup.rs/) (on Windows, with the Visual Studio C++ build
+tools that rustup offers to install).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/iAlias/handsoff/main/scripts/install.sh | sh
+cargo install --locked --git https://github.com/iAlias/HandsOff
 ```
 
-On macOS, grant Screen Recording and Accessibility. See [docs/macos.md](docs/macos.md).
+On Linux, voice needs `alsa-utils`; on macOS, grant Screen Recording and
+Accessibility (see [docs/macos.md](docs/macos.md)).
+Wayland is a build feature, see [docs/wayland.md](docs/wayland.md).
 
-### From source (Rust 1.89+)
+The install scripts in [`scripts/`](scripts) download a release archive and
+check its SHA-256. They will work from the first release on; until then the
+Linux/macOS one falls back to building with Cargo and the Windows one stops.
 
-```sh
-cargo install --locked --git https://github.com/iAlias/handsoff
-```
-
-Release binaries for every platform are on the [releases page](https://github.com/iAlias/handsoff/releases).
+> [!NOTE]
+> Windows **Smart App Control** blocks unsigned programs, including the ones you
+> build yourself (`os error 4551`). HandsOff is not Authenticode-signed yet.
 
 ## Quick start
 
@@ -57,7 +97,8 @@ Release binaries for every platform are on the [releases page](https://github.co
    handsoff doctor
    ```
 
-2. Save your key in `~/.config/handsoff/env`. On Windows that's `%USERPROFILE%\.config\handsoff\env`.
+2. Save your key in `~/.config/handsoff/env` (on Windows,
+   `%USERPROFILE%\.config\handsoff\env`).
 
    ```text
    DEEPSEEK_API_KEY=sk-...
@@ -68,36 +109,88 @@ Release binaries for every platform are on the [releases page](https://github.co
 3. Run it.
 
    ```sh
-   # Typed requests with DeepSeek (on Windows, click by name is on by default)
+   # Typed requests with DeepSeek (click by name is on by default on Windows)
    handsoff run --text-only
 
    # Voice and screen (uses Gemini Live when GEMINI_API_KEY is set)
    handsoff run
    ```
 
-To pick a specific model, download [`handsoff.windows.toml`](handsoff.windows.toml), set its API model id in `model =`, and run `handsoff run --text-only --config handsoff.windows.toml`.
+To pick a specific model, download
+[`handsoff.windows.toml`](handsoff.windows.toml), set its API model id in
+`model =`, and run `handsoff run --text-only --config handsoff.windows.toml`.
 
 ## How it works
 
-```
-voice / text ─► brain (any LLM) ─► target ─► 1. explicit point
-                     ▲                        2. UI Automation by name  (Windows)
-                     │                        3. vision grounder        (optional)
-                     │                                  │
-              fresh screen ◄── verify ◄── safety gate ◄─┘ ─► mouse & keyboard
+```mermaid
+flowchart LR
+    A[voice / text / MCP] --> B[brain: any LLM]
+    B --> C{target}
+    C -->|point| D
+    C -->|name or #number| U[UI Automation<br/>Windows] --> D
+    C -->|name, not in the tree| V[vision grounder<br/>optional] --> D
+    D[safety gate] -->|held| H[Confirm on the HUD] --> E
+    D -->|allowed| E[mouse and keyboard]
+    E --> F[verify on a fresh screen] --> B
 ```
 
-- **Brain**: plans the next action from the screen and your request.
-- **Motor**: turns "click Save" into a position, trying the methods above in order.
-- **Verify**: checks the screen changed as expected before the next step.
+- **Brain** plans the next action from the screen and your request.
+- **Motor** turns "click Save" into a position. If nothing matches and no vision
+  grounder is configured, it says so. It never guesses.
+- **Verify** checks that the screen changed as expected before the next step.
+
+## Instant commands
+
+These run locally, without calling a model. Tabs, history, reload, select all
+and find act only when a browser is focused.
+
+| English | Italiano |
+|---|---|
+| `scroll up` / `scroll down` | `scorri su` / `scorri giù` (also with a number: `scorri giù 5`) |
+| `page up` / `page down` | `pagina su` / `pagina giù` |
+| `next tab` / `previous tab` | `scheda successiva` / `scheda precedente` |
+| `back` / `forward` | `indietro` / `avanti` |
+| `reload` | `ricarica`, `aggiorna la pagina` |
+| `select all` | `seleziona tutto` |
+| `find` | `cerca nella pagina` |
+| `clear screen` | `pulisci lo schermo` |
+| `open https://…` | `apri https://…` |
 
 ## Safety
 
-- **Stop instantly**: touch the mouse or keyboard and HandsOff pauses.
-- **Confirm before damage**: destructive clicks wait for a local **Confirm** button.
-- **What leaves your computer**: screen frames and your request go only to the model you choose. With Ollama and local Whisper, nothing leaves your machine.
+- **Stop instantly**: touch the mouse or keyboard and HandsOff pauses. Escape
+  twice or **Stop** ends the session.
+- **Confirm before damage**: a held action waits for a physical click on
+  **Confirm** on the HUD, and is dropped after 10 seconds. No MCP request or
+  model reply can confirm it.
 
-Start on a computer where a wrong click can't do harm, and watch the first sessions.
+| Held for Confirm | Where |
+|---|---|
+| The request or the target label says delete, send, pay, publish, uninstall, overwrite… (or elimina, invia, paga, pubblica, disinstalla, sovrascrivi…) | Everywhere |
+| The control under a clicked point, or the one a name or `#number` resolves to, is destructive | Windows |
+| Enter or Space on a focused destructive control | Windows |
+| OK, Yes, Continue, Sì, Procedi… in a window whose text is destructive or says it cannot be undone | Windows |
+
+- **What leaves your computer**: screen frames and your request go only to the
+  model you choose. With Ollama and local Whisper, nothing leaves your machine.
+
+The gate matches words. It is a floor, not a guarantee: see
+[Known limitations](#known-limitations).
+
+## Dry run
+
+```sh
+handsoff --dry-run run --text-only
+handsoff mcp --dry-run
+```
+
+Planned actions show on the HUD and on stderr, and nothing is sent:
+
+```text
+dry run: Left click x1 at (801, 504) on button “Salva”
+```
+
+Typed text is logged only as its length. Applications and links are not opened.
 
 ## Use it from coding agents (MCP)
 
@@ -111,44 +204,57 @@ Then add it to Claude Code (`.mcp.json`) or Cursor (`.cursor/mcp.json`):
 { "mcpServers": { "handsoff": { "command": "/abs/path/to/handsoff", "args": ["mcp"] } } }
 ```
 
-## Status
+On Windows, `desktop_observe` returns the numbered `controls` of the foreground
+window along with the screenshot, and `desktop_act` accepts `#3` as a query. A
+number is refused if that control has moved or gone.
 
-HandsOff is early software. It's tested by automated suites on Linux, macOS and Windows, but not yet on many real desktops. Please report problems in [Issues](https://github.com/iAlias/handsoff/issues).
+## Known limitations
 
-Planned next: click by name on Linux (AT-SPI) and macOS (AX), a high-resolution zoom on the target for small controls, and replaying tasks that already worked without calling the model.
+- Click by name, numbered controls and the control-aware rows of the gate work
+  on Windows only. On Linux and macOS the gate judges the words of the request.
+- The gate knows English and Italian words. An icon with no name, a question
+  worded another way ("Are you really sure?") or a target only the vision
+  grounder can find is judged on less.
+- The gate reads the window when the action is requested. If UI Automation fails
+  or takes longer than 1.5 s, the action is judged on what the request says.
+- The window text is read for the whole foreground window, so an "OK" may be
+  held because of an unrelated line. That errs on the side of asking.
+- A lookup takes tens to a couple of hundred milliseconds in ordinary apps, and
+  can reach the 1.5 s limit on very large web pages.
+- The numbered list is given to MCP clients. The built-in `run` brain sees
+  numbers only when a name is ambiguous.
+- Not yet tried on many real desktops. Binaries are not Authenticode-signed.
 
----
+Planned: click by name on Linux (AT-SPI) and macOS (AX), and replaying tasks
+that already worked without calling the model.
 
-## Italiano
+## Development
 
-**Usa il computer a voce o scrivendo: HandsOff guarda lo schermo e clicca al posto tuo.**
+```sh
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo deny check
+```
 
-È un fork di DeskDive. La novità principale è per Windows: **clicca i pulsanti per nome**, leggendo l'albero UI Automation della finestra, invece di indovinare la posizione da uno screenshot. È più preciso e non costa chiamate in più al modello. Se il pulsante non c'è, lo dice. Non tira a indovinare.
+The matcher is tested on trees recorded from Explorer, Edge, Calculator and Word
+(names, roles and positions only) and with property tests; on Windows CI a test
+drives a real Win32 window. Every `unsafe` block says why it is sound.
 
-**Avvio rapido su Windows:**
-
-1. Installa da PowerShell:
-   ```powershell
-   irm https://raw.githubusercontent.com/iAlias/handsoff/main/scripts/install.ps1 | iex
-   ```
-2. Crea il file `%USERPROFILE%\.config\handsoff\env` con dentro `DEEPSEEK_API_KEY=la-tua-chiave`.
-3. Avvia:
-   ```powershell
-   handsoff run --text-only
-   ```
-
-Per scegliere un modello preciso, scarica [`handsoff.windows.toml`](handsoff.windows.toml), metti l'id del modello in `model =` e avvia con `--config handsoff.windows.toml`.
-
-Per fermarlo basta muovere il mouse o premere un tasto. Le azioni distruttive chiedono sempre conferma.
-
----
+See [CONTRIBUTING.md](CONTRIBUTING.md), [docs/RELEASING.md](docs/RELEASING.md)
+and [SECURITY.md](SECURITY.md). A second maintainer for Windows is very welcome:
+see [GOVERNANCE.md](GOVERNANCE.md).
 
 ## Credits
 
-HandsOff is a fork of **[DeskDive](https://github.com/lymvista/DeskDive)** (MIT OR Apache-2.0). Its Windows UI Automation work follows **[Freefall](https://github.com/walidboulanouar/freefall)** (MIT). DeskDive's own credits (opendyv, open-skydive, OPENDIVE, Dexter) are kept in [NOTICE](NOTICE).
-
-Neither HandsOff nor these projects contain code from OpenAI.
+HandsOff is a fork of **[DeskDive](https://github.com/lymvista/DeskDive)**
+(MIT OR Apache-2.0). Its Windows UI Automation, numbered controls and dry run
+follow ideas from **[Freefall](https://github.com/walidboulanouar/freefall)**
+(MIT). DeskDive's own credits (opendyv, open-skydive, OPENDIVE, Dexter) are kept
+in [NOTICE](NOTICE). Neither HandsOff nor these projects contain code from
+OpenAI.
 
 ## License
 
-MIT OR Apache-2.0, at your option. See [LICENSE-MIT](LICENSE-MIT) and [LICENSE-APACHE](LICENSE-APACHE).
+[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE), at your option © 2026 iAlias
+and the DeskDive contributors.
