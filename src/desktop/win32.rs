@@ -194,6 +194,7 @@ impl Driver for Win32Desktop {
     }
 
     fn pointer(&self) -> Result<Option<(i32, i32, bool, bool)>, DesktopError> {
+        let _pixels = PhysicalPixels::enter().map_err(backend)?;
         let mut point = POINT::default();
         unsafe {
             if GetPhysicalCursorPos(&mut point) == 0 {
@@ -245,5 +246,29 @@ impl Driver for Win32Desktop {
             input_injection: true,
             physical_input_monitoring: input::Hooks::install().is_ok(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pointer_is_reported_in_physical_pixels() {
+        let Ok(desktop) = Win32Desktop::new() else {
+            return; // No interactive desktop to ask.
+        };
+        let expected = {
+            let _pixels = PhysicalPixels::enter().unwrap();
+            let mut point = POINT::default();
+            assert_ne!(unsafe { GetCursorPos(&mut point) }, 0);
+            (point.x, point.y)
+        };
+        let (x, y, ..) = desktop.pointer().unwrap().unwrap();
+        assert!(
+            (x - expected.0).abs() <= 2 && (y - expected.1).abs() <= 2,
+            "pointer() says {:?}, the cursor is at {expected:?}",
+            (x, y)
+        );
     }
 }

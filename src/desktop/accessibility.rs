@@ -313,6 +313,10 @@ pub mod uia {
     /// when `None`) with one cached tree walk.
     pub fn collect(window: Option<HWND>, limit: usize) -> Result<Vec<Element>, String> {
         let error = |what: &str, e: windows::core::Error| format!("{what}: {e}");
+        // Without this, a scaled display reports shrunken rectangles and the
+        // click lands somewhere else.
+        let _pixels = crate::desktop::win32::gdi::PhysicalPixels::enter()
+            .map_err(|e| format!("DPI awareness: {e}"))?;
         unsafe {
             // S_FALSE (already initialized) still needs a matching uninit;
             // RPC_E_CHANGED_MODE means another apartment owns this thread.
