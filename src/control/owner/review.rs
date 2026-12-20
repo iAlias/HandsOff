@@ -24,6 +24,7 @@ impl Owner {
     pub(super) fn propose(
         &mut self,
         update: Update,
+        summary: String,
         mut reply: Destination,
         review_id: u64,
         deadline: Instant,
@@ -49,7 +50,7 @@ impl Owner {
             prompt: ReviewPrompt {
                 review_id,
                 deadline,
-                summary: gate::summary(&update),
+                summary,
             },
             update,
             tool_id: reply.command_id.take(),

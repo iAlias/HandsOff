@@ -65,6 +65,7 @@ struct NSEdgeInsets {
 // objc_msgSend_stret on x86_64, but ordinary objc_msgSend on arm64.
 // The caller must check availability and supply the getter's exact return type.
 unsafe fn screen_property<T>(screen: Id, selector: Id) -> T {
+    // SAFETY: the caller checks the selector exists and names its exact return type; `get` is that method's own implementation.
     unsafe {
         let get =
             msg!(screen, c"methodForSelector:", unsafe extern "C" fn(Id, Id) -> T, Id => selector);
@@ -73,6 +74,7 @@ unsafe fn screen_property<T>(screen: Id, selector: Id) -> T {
 }
 
 pub(super) fn pill_top_inset(display_id: u32) -> u32 {
+    // SAFETY: AppKit queries on the main thread; every object is checked for nil before use.
     unsafe {
         // mainScreen follows keyboard focus, which may be on a different display.
         let list = msg!(class(c"NSScreen"), c"screens", Id);
@@ -124,6 +126,7 @@ unsafe extern "C" fn display_changed(_: u32, flags: u32, _: *const c_void) {
 pub(super) struct Application(Id);
 impl Application {
     pub(super) fn launch() -> Result<Self, OverlayError> {
+        // SAFETY: AppKit calls on the main thread, which pthread_main_np has just confirmed.
         unsafe {
             if pthread_main_np() == 0 {
                 return Err(disconnected());
@@ -140,6 +143,7 @@ impl Application {
     }
 
     pub(super) fn pump(&self, mut windows: Option<&mut Windows>) {
+        // SAFETY: the application and windows live on the main run loop, which is the thread calling this.
         unsafe {
             let until = msg!(class(c"NSDate"), c"dateWithTimeIntervalSinceNow:", Id, f64 => 0.004);
             let e = msg!(self.0, c"nextEventMatchingMask:untilDate:inMode:dequeue:", Id,
@@ -163,6 +167,7 @@ impl Application {
 
 impl Drop for Application {
     fn drop(&mut self) {
+        // SAFETY: removes the callback `launch` registered, with the same arguments.
         unsafe {
             CGDisplayRemoveReconfigurationCallback(display_changed, null());
         }
@@ -180,6 +185,7 @@ fn command_class() -> Result<Id, OverlayError> {
     if !existing.is_null() {
         return Ok(existing);
     }
+    // SAFETY: the class pair is checked for null before use, and the method's signature matches its type encoding.
     unsafe {
         let cls = objc_allocateClassPair(class(c"NSPanel"), name.as_ptr(), 0);
         let encoding = if cfg!(target_arch = "aarch64") {
@@ -213,6 +219,7 @@ impl Panel {
         } else {
             command_class()?
         };
+        // SAFETY: standard NSPanel messages with their declared signatures, on the main thread; nil is checked.
         unsafe {
             let p = msg!(cls, c"alloc", Id);
             let p = msg!(p, c"initWithContentRect:styleMask:backing:defer:", Id,
@@ -234,6 +241,7 @@ impl Panel {
     }
 
     fn place(&self, frame: CGRect, content: Id) {
+        // SAFETY: a live panel this value owns and a view it retains, on the main thread.
         unsafe {
             msg!(self.0, c"setFrame:display:", (), CGRect => frame, ObjcBool => NO);
             msg!(self.0, c"setContentView:", (), Id => content);
@@ -244,6 +252,7 @@ impl Panel {
 
 impl Drop for Panel {
     fn drop(&mut self) {
+        // SAFETY: releases the panel this value allocated, once.
         unsafe {
             msg!(self.0, c"close", ());
             msg!(self.0, c"release", ());
@@ -267,6 +276,7 @@ fn image_view(bitmap: &Pixmap, crop: Rect, frame: CGRect) -> Result<Id, OverlayE
     {
         return Err(OverlayError::Backend("NSBitmapImageRep bounds".into()));
     }
+    // SAFETY: the crop was checked against the bitmap, so each row copy stays inside both buffers; AppKit allocates and retains its own copy.
     unsafe {
         let rep = msg!(class(c"NSBitmapImageRep"), c"alloc", Id);
         let rep = msg!(rep, c"initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:", Id,
@@ -346,6 +356,7 @@ impl Windows {
                 bottom = bottom.max(r.origin.y + r.size.height);
             }
             let frame = flip(rect(x, y, right - x, bottom - y));
+            // SAFETY: a freshly made content view and its subviews, on the main thread.
             unsafe {
                 let content = msg!(msg!(class(c"NSView"), c"alloc", Id), c"initWithFrame:", Id, CGRect => frame);
                 msg!(content, c"autorelease", Id);
@@ -390,6 +401,7 @@ impl Windows {
 
     fn publish(&self) {
         let ids =
+            // SAFETY: asks a live panel for its number.
             [&self.canvas, &self.pill].map(|p| unsafe { msg!(p.0, c"windowNumber", isize) as u32 });
         HUD.lock().unwrap().publish(Some(Hud {
             ids,
@@ -405,6 +417,7 @@ impl Windows {
         }
         HUD.lock().unwrap().begin_visibility_change();
         self.visible = visible;
+        // SAFETY: our own panels, on the main thread.
         unsafe {
             if visible {
                 msg!(self.canvas.0, c"orderFrontRegardless", ());
@@ -424,6 +437,7 @@ impl Windows {
 
     pub(super) fn set_editing(&mut self, editing: bool) -> Result<(), OverlayError> {
         if self.visible && editing != self.editing {
+            // SAFETY: our own panel, on the main thread.
             unsafe {
                 if editing {
                     msg!(self.pill.0, c"makeKeyWindow", ());
@@ -441,6 +455,7 @@ impl Windows {
     }
 
     fn handle(&mut self, event: Id) -> bool {
+        // SAFETY: `event` comes from the run loop and is read on the main thread; a null string is checked.
         unsafe {
             if !self.visible || msg!(event, c"window", Id) != self.pill.0 {
                 return false;

@@ -72,6 +72,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     match msg {
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
         WM_NCHITTEST
+            // SAFETY: `hwnd` is the window this procedure is running for.
             if unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) } as u32 & WS_EX_TRANSPARENT != 0 =>
         {
             return HTTRANSPARENT as LRESULT;
@@ -81,6 +82,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             let y = i32::from((lp >> 16) as i16);
             PENDING.with_borrow_mut(|state| state.inputs.push(UiInput::Click(x, y)));
         }
+        // SAFETY: takes no arguments.
         WM_CHAR if unsafe { GetFocus() } == hwnd => {
             PENDING.with_borrow_mut(|state| state.character(wp as u16));
         }
@@ -88,6 +90,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             PENDING.with_borrow_mut(|state| state.inputs.push(UiInput::Redraw));
         }
         WM_CLOSE => PENDING.with_borrow_mut(|state| state.inputs.push(UiInput::Escape)),
+        // SAFETY: forwards the arguments this window procedure received.
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }
     0
@@ -97,6 +100,7 @@ struct Layer(HWND);
 
 impl Layer {
     fn new(extra: WINDOW_EX_STYLE) -> Result<Self, OverlayError> {
+        // SAFETY: CLASS is registered before any Layer is made; the pointer arguments are static or null.
         let hwnd = unsafe {
             CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TOPMOST | extra,
@@ -138,6 +142,7 @@ impl Layer {
             SourceConstantAlpha: 255,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
+        // SAFETY: every pointer refers to a local that outlives the call, and `dc` belongs to `bitmap`, which lives to the end of this function.
         let ok = unsafe {
             UpdateLayeredWindow(
                 self.0,
@@ -160,6 +165,7 @@ impl Layer {
 
 impl Drop for Layer {
     fn drop(&mut self) {
+        // SAFETY: a window this value created, destroyed once.
         unsafe {
             RemovePropW(self.0, PILL_PROPERTY);
             DestroyWindow(self.0);
@@ -179,6 +185,7 @@ pub(super) struct Windows {
 impl Windows {
     pub(super) fn new() -> Result<Self, OverlayError> {
         let pixels = PhysicalPixels::enter().map_err(backend)?;
+        // SAFETY: `class` points only to static data and to `procedure`, which has the required signature.
         unsafe {
             let class = WNDCLASSW {
                 lpfnWndProc: Some(procedure),
@@ -196,6 +203,7 @@ impl Windows {
         }
         let canvas = Layer::new(WS_EX_TRANSPARENT)?;
         let pill = Layer::new(0)?;
+        // SAFETY: `pill` is a window just created and the property name is static.
         if unsafe { SetPropW(pill.0, PILL_PROPERTY, pill.0) } == 0 {
             return Err(backend(io::Error::last_os_error()));
         }
@@ -211,6 +219,7 @@ impl Windows {
     }
 
     fn focus_editor(&self) -> Result<(), OverlayError> {
+        // SAFETY: `pill` is our own window, used on the thread that created it.
         unsafe {
             if GetForegroundWindow() != self.pill.0 && SetForegroundWindow(self.pill.0) == 0 {
                 return Err(OverlayError::Backend("SetForegroundWindow".into()));
@@ -235,6 +244,7 @@ impl Surfaces for Windows {
 
     fn pill_scale(&self) -> Result<f32, OverlayError> {
         Ok(
+            // SAFETY: our own window's handle, by value.
             (unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(self.pill.0) } as f32 / 96.0)
                 .clamp(1.0, 3.0),
         )
@@ -244,6 +254,7 @@ impl Surfaces for Windows {
     }
     fn pointer_position(&self) -> Result<Option<(i32, i32)>, OverlayError> {
         let mut p = POINT::default();
+        // SAFETY: `p` is a live POINT.
         Ok((unsafe { GetCursorPos(&mut p) } != 0).then_some((p.x, p.y)))
     }
 
@@ -269,6 +280,7 @@ impl Surfaces for Windows {
             return Ok(());
         }
         let command = if visible { SW_SHOWNOACTIVATE } else { SW_HIDE };
+        // SAFETY: our own windows, on the thread that created them.
         unsafe {
             ShowWindow(self.canvas.0, command);
             ShowWindow(self.pill.0, command);
@@ -277,6 +289,7 @@ impl Surfaces for Windows {
         if !visible {
             // Without native exclusion, wait for the compositor before the
             // caller acquires the desktop DC for capture.
+            // SAFETY: takes no arguments.
             let result = unsafe { DwmFlush() };
             if result < 0 {
                 // A failed hide must not strand the HUD off screen.
@@ -293,6 +306,7 @@ impl Surfaces for Windows {
         if editing && self.target.is_none() {
             // The controller has now acknowledged BeginEdit by presenting
             // Editing. Earlier passive clicks never activate this window.
+            // SAFETY: takes no arguments.
             self.target = Some(unsafe { GetForegroundWindow() });
             if self.visible
                 && let Err(error) = self.focus_editor()
@@ -302,6 +316,7 @@ impl Surfaces for Windows {
             }
         } else if !editing && let Some(target) = self.target.take() {
             PENDING.with_borrow_mut(|state| state.high_surrogate = None);
+            // SAFETY: handles by value; IsWindow checks that the remembered one still exists.
             unsafe {
                 // If the user switched apps, honor that choice.
                 if GetForegroundWindow() == self.pill.0
@@ -317,6 +332,7 @@ impl Surfaces for Windows {
 
     fn poll(&mut self) -> Result<Vec<UiInput>, OverlayError> {
         let mut msg = MSG::default();
+        // SAFETY: `msg` is a live MSG, pumped on the thread that owns the windows.
         unsafe {
             while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
                 if msg.message == WM_QUIT {
@@ -327,6 +343,7 @@ impl Surfaces for Windows {
             }
         }
         let mut inputs = PENDING.with_borrow_mut(|state| std::mem::take(&mut state.inputs));
+        // SAFETY: takes no arguments.
         if self.visible && self.target.is_some() && unsafe { GetFocus() } != self.pill.0 {
             self.set_editing(false)?;
             inputs.push(UiInput::FocusLost);

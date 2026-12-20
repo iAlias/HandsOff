@@ -1,5 +1,6 @@
 //! Destructive proposals are held before any motor or native action runs.
 use super::*;
+use crate::desktop::accessibility::Role;
 
 const REPEAT_ACTION_LIMIT: usize = 4;
 const REPEAT_CLICK_TOLERANCE: f64 = 0.008 + 1e-9;
@@ -103,6 +104,10 @@ pub(super) fn destructive(label: &str) -> bool {
                     | "revoke"
                     | "permissions"
                     | "permission"
+                    | "uninstall"
+                    | "overwrite"
+                    | "deletion"
+                    | "removal"
                     | "approve"
                     | "allow"
                     // Italian interfaces.
@@ -132,8 +137,98 @@ pub(super) fn destructive(label: &str) -> bool {
                     | "revoca"
                     | "autorizzazioni"
                     | "permessi"
+                    | "disinstalla"
+                    | "disinstallare"
+                    | "sovrascrivi"
+                    | "sovrascrivere"
+                    | "eliminazione"
+                    | "cancellazione"
+                    | "rimozione"
             )
         })
+}
+
+/// A label longer than this is a list row or a sentence, not a command.
+const LABEL_WORDS: usize = 6;
+
+/// A label that only says "go ahead": what it agrees to is in the window.
+pub(super) fn affirmative(label: &str) -> bool {
+    matches!(
+        label
+            .trim_matches(|c: char| !c.is_alphanumeric())
+            .to_lowercase()
+            .as_str(),
+        "ok" | "yes"
+            | "yes to all"
+            | "continue"
+            | "proceed"
+            | "confirm"
+            | "accept"
+            | "agree"
+            | "apply"
+            | "next"
+            | "done"
+            | "sì"
+            | "si"
+            | "sì a tutti"
+            | "va bene"
+            | "continua"
+            | "procedi"
+            | "conferma"
+            | "accetta"
+            | "accetto"
+            | "applica"
+            | "avanti"
+    )
+}
+
+/// A question that names no destructive verb but says there is no way back.
+/// Only read around an "OK": as a label these words would press nothing.
+fn irreversible(line: &str) -> bool {
+    let line = line.to_lowercase().replace('’', "'");
+    [
+        "irreversibl",
+        "irreversibil",
+        "permanently",
+        "definitivamente",
+        "can't be undone",
+        "cannot be undone",
+        "non può essere annullat",
+    ]
+    .iter()
+    .any(|phrase| line.contains(phrase))
+}
+
+/// Whether a chord presses the focused control: `true` for Enter, `false` for Space.
+pub(super) fn activates(chord: &[String]) -> Option<bool> {
+    let [key] = chord else {
+        return None;
+    };
+    match key.to_ascii_lowercase().as_str() {
+        "enter" | "return" => Some(true),
+        "space" | " " => Some(false),
+        _ => None,
+    }
+}
+
+/// What makes pressing this element need confirmation: its own label, or the
+/// question it answers (`window` holds the window's title and text, by line).
+pub(super) fn held(name: &str, role: Role, enter: bool, window: &str) -> Option<String> {
+    // Clicking into a field only focuses it. Enter in one can send.
+    if role == Role::Window || (matches!(role, Role::Field | Role::ComboBox) && !enter) {
+        return None;
+    }
+    if name.split_whitespace().count() <= LABEL_WORDS && destructive(name) {
+        return Some(name.to_owned());
+    }
+    if !affirmative(name) {
+        return None;
+    }
+    let question = window
+        .lines()
+        .find(|line| destructive(line) || irreversible(line))?;
+    let question: String = question.chars().take(80).collect();
+    Some(format!("{name} ({question})"))
 }
 
 /// Whether an update acts on the desktop (moves or clicks the pointer, presses
@@ -208,6 +303,16 @@ pub(super) fn classify(update: &Update, review_id: u64, timeout: Duration) -> Ga
     } else {
         Gate::Allow
     }
+}
+
+/// The prompt for something held because of what it would reach.
+pub(super) fn held_summary(update: &Update, what: &str) -> String {
+    let verb = match update {
+        Update::Ready(Action::Key { chord }) => format!("{} on", chord.join("+")),
+        Update::Ready(Action::Drag { .. }) => "Drag to".into(),
+        _ => "Click".into(),
+    };
+    format!("{verb} {what}")
 }
 
 pub(super) fn summary(update: &Update) -> String {

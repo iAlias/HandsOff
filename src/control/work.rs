@@ -241,7 +241,9 @@ impl Work {
                         }));
                     }
                     name @ ("open_url" | "launch_app" | "focus_window") => {
-                        self.wait(native::launch(name, &target)).await?;
+                        if !self.desktop.dry_run() {
+                            self.wait(native::launch(name, &target)).await?;
+                        }
                         if name == "focus_window" {
                             predicate = Some(OsPredicate::WindowTitleContains(target));
                         }
@@ -294,7 +296,8 @@ impl Work {
             }
             _ => return Ok(ResultMsg::Failed("Unsupported action".into())),
         };
-        if effect.is_empty() {
+        // A dry run changes nothing, so there is nothing to verify.
+        if effect.is_empty() || self.desktop.dry_run() {
             let grounding =
                 grounded.then(|| receipt.started_at.saturating_duration_since(started_at));
             return Ok(executed(receipt, grounding));

@@ -123,6 +123,7 @@ pub(super) fn events(
                     let _ = ready.send(());
                     // Deliver each event immediately, bounding shutdown time when idle.
                     while !tx.is_closed() && stopped.get().is_none() {
+                        // SAFETY: the mode is the constant CoreFoundation exports, and this runs on the thread that owns the tap's run loop.
                         unsafe {
                             CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, 1);
                         }

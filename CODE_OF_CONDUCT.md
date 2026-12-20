@@ -38,8 +38,8 @@ This Code of Conduct applies within all community spaces, and also applies when 
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be reported privately to the community leaders responsible for enforcement through either of these channels:
 
-* A direct message to [@ylfogo on X](https://x.com/ylfogo)
-* A private report through [GitHub Security Advisories](https://github.com/iAlias/handsoff/security/advisories/new)
+* A private report through [GitHub Security Advisories](https://github.com/iAlias/HandsOff/security/advisories)
+* An issue that only asks for a private contact, without any detail of the incident
 
 All complaints will be reviewed and investigated promptly and fairly.
 

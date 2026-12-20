@@ -28,6 +28,17 @@ jobs:
       - run: cargo fmt --all --check
       - run: sh -n scripts/install.sh
 
+  supply-chain:
+    name: CI / supply chain
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # Advisories, licences, duplicate and foreign-source crates: see deny.toml.
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
   linux:
     name: CI / Linux
     runs-on: ubuntu-24.04

@@ -24,6 +24,8 @@ Choose the command for the user's operating system:
   cargo install --locked --git https://github.com/iAlias/handsoff
   ```
 
+No release is published yet: on Windows use Cargo. The Linux/macOS script falls back to a Cargo build by itself.
+
 After installation, ensure the install directory (`~/.local/bin` on Linux/macOS, `%LOCALAPPDATA%\HandsOff\bin` on Windows) is in `PATH`.
 
 ## 2. Check readiness
@@ -63,3 +65,5 @@ Rules when editing host configs:
 - Capture and model benchmarks: `handsoff bench --output runs/bench --json`
 
 HandsOff pauses immediately when physical mouse or keyboard input crosses the deadband, stops on double-Escape or clicking `Stop`, and blocks destructive actions (`Confirm action?`) until a user clicks `Confirm` on the desktop overlay.
+
+To rehearse, start with `--dry-run`: nothing is clicked, typed or opened. Over MCP on Windows, `desktop_observe` returns a numbered `controls` list and `desktop_act` accepts `#3` as a query; when a name matches several controls, pick one of the numbers in the error.

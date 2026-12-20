@@ -1,0 +1,274 @@
+# HandsOff
+
+**Usa il computer a voce o scrivendo: HandsOff guarda lo schermo e clicca al posto tuo.**
+
+[![Piattaforma](https://img.shields.io/badge/piattaforma-Windows%20%7C%20Linux%20%7C%20macOS-0078d4)](#installazione)
+[![Rust](https://img.shields.io/badge/Rust-1.89%2B-dea584)](https://www.rust-lang.org/)
+[![Versione](https://img.shields.io/badge/versione-0.4.0-orange)](Cargo.toml)
+[![CI](https://github.com/iAlias/HandsOff/actions/workflows/ci.yml/badge.svg)](https://github.com/iAlias/HandsOff/actions/workflows/ci.yml)
+[![Licenza](https://img.shields.io/badge/licenza-MIT%20OR%20Apache--2.0-green)](#licenza)
+
+[![Buy me a coffee](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/ialias)
+
+🇬🇧 [Read in English](README.md)
+
+Un solo binario nativo in Rust. Niente Electron, nessun account. Funziona con
+qualsiasi modello (DeepSeek, Gemini Live, Ollama, ogni API compatibile con
+OpenAI) e si collega a Claude Code, Codex o Cursor tramite MCP.
+
+HandsOff è un fork di [DeskDive](https://github.com/lymvista/DeskDive). Punta su
+Windows: **clicca i controlli per nome invece di indovinare i pixel**, e
+prima di agire valuta che cosa premerebbe davvero quel clic.
+
+> [!IMPORTANT]
+> È un software giovane che muove il tuo mouse e scrive sulla tua tastiera.
+> Inizia su un computer dove un clic sbagliato non fa danni, prova prima
+> [`--dry-run`](#dry-run) e segui le sessioni.
+
+---
+
+## Indice
+
+- [Cosa aggiunge HandsOff](#cosa-aggiunge-handsoff)
+- [Installazione](#installazione)
+- [Avvio rapido](#avvio-rapido)
+- [Come funziona](#come-funziona)
+- [Comandi istantanei](#comandi-istantanei)
+- [Sicurezza](#sicurezza)
+- [Dry run](#dry-run)
+- [Uso dagli agenti di programmazione (MCP)](#uso-dagli-agenti-di-programmazione-mcp)
+- [Limiti noti](#limiti-noti)
+- [Sviluppo](#sviluppo)
+- [Crediti](#crediti)
+- [Licenza](#licenza)
+
+---
+
+## Cosa aggiunge HandsOff
+
+Queste funzioni leggono l'albero UI Automation, quindi funzionano su
+**Windows**, tranne i comandi italiani e il dry run.
+
+| Funzione | Cosa fa |
+|---|---|
+| **Clic per nome** | "Salva" o "campo Cerca" clicca il controllo vero della finestra in primo piano. Nessuna coordinata indovinata, nessuna chiamata in più al modello. |
+| **Niente tentativi a caso** | Due controlli che si chiamano "Cerca"? Non clicca nulla: ottieni i candidati numerati, e "Cerca button" o `#3` ne scelgono uno. |
+| **Nomi tolleranti** | Un refuso di una lettera ("Impostazoni") o un "con"/"la" saltato viene riconosciuto. Parole corte e numeri devono essere esatti, quindi "Turn on" non diventa mai "Turn off". |
+| **Controlli numerati** | Gli agenti ricevono una lista `controls` con voci come `#1 button “Salva” (0.11,0.06)` e possono rispondere con il solo `#1`. |
+| **Conferma contestuale** | "OK" dentro la finestra "Eliminare il file?" resta in attesa di **Confirm**, che il clic arrivi per nome, per punto o con Invio. |
+| **Dry run** | Vedi cosa verrebbe cliccato e scritto. Non viene inviato nulla. |
+| **Italiano** | Parole distruttive, comandi istantanei e `apri <url>`. |
+
+I campi password non vengono mai letti: si raccolgono solo nomi, ruoli,
+posizioni e stato abilitato.
+
+`handsoff.windows.toml` è un profilo pronto che abbina DeepSeek al clic per
+nome. Tutto il resto viene da DeskDive: cattura e input locali veloci, HUD che
+si clicca attraverso, stop immediato, conferma delle azioni, instradamento dei
+modelli e server MCP.
+
+## Installazione
+
+**Non c'è ancora nessuna release pubblicata**, quindi si installa dai sorgenti.
+Serve [Rust 1.89+](https://rustup.rs/) (su Windows, con i Visual Studio C++
+build tools che rustup propone di installare).
+
+```sh
+cargo install --locked --git https://github.com/iAlias/HandsOff
+```
+
+Su Linux, per la voce serve `alsa-utils`; su macOS vanno concessi Registrazione
+schermo e Accessibilità (vedi [docs/macos.md](docs/macos.md)). Wayland è una
+funzionalità da abilitare in compilazione, vedi
+[docs/wayland.md](docs/wayland.md).
+
+Gli script in [`scripts/`](scripts) scaricano l'archivio di una release e ne
+controllano lo SHA-256. Funzioneranno dalla prima release; nel frattempo quello
+per Linux/macOS ripiega sulla compilazione con Cargo e quello per Windows si
+ferma.
+
+> [!NOTE]
+> **Smart App Control** di Windows blocca i programmi non firmati, compresi
+> quelli compilati da te (`os error 4551`). HandsOff non è ancora firmato con
+> Authenticode.
+
+## Avvio rapido
+
+1. Controlla la configurazione. Non serve nessuna chiave.
+
+   ```sh
+   handsoff doctor
+   ```
+
+2. Salva la tua chiave in `~/.config/handsoff/env` (su Windows,
+   `%USERPROFILE%\.config\handsoff\env`).
+
+   ```text
+   DEEPSEEK_API_KEY=sk-...
+   ```
+
+   Per la voce aggiungi anche `GEMINI_API_KEY=...`.
+
+3. Avvialo.
+
+   ```sh
+   # Richieste scritte con DeepSeek (su Windows il clic per nome è già attivo)
+   handsoff run --text-only
+
+   # Voce e schermo (usa Gemini Live se c'è GEMINI_API_KEY)
+   handsoff run
+   ```
+
+Per scegliere un modello preciso, scarica
+[`handsoff.windows.toml`](handsoff.windows.toml), metti il suo id API in
+`model =` e avvia con
+`handsoff run --text-only --config handsoff.windows.toml`.
+
+## Come funziona
+
+```mermaid
+flowchart LR
+    A[voce / testo / MCP] --> B[cervello: qualsiasi LLM]
+    B --> C{bersaglio}
+    C -->|punto| D
+    C -->|nome o #numero| U[UI Automation<br/>Windows] --> D
+    C -->|nome non trovato nell'albero| V[modello di visione<br/>facoltativo] --> D
+    D[controllo di sicurezza] -->|in attesa| H[Confirm nell'HUD] --> E
+    D -->|consentito| E[mouse e tastiera]
+    E --> F[verifica su una nuova schermata] --> B
+```
+
+- Il **cervello** decide la prossima azione in base allo schermo e alla tua
+  richiesta.
+- Il **motore** trasforma "clicca Salva" in una posizione. Se niente
+  corrisponde e non c'è un modello di visione, lo dice. Non tira a indovinare.
+- La **verifica** controlla che lo schermo sia cambiato come previsto prima del
+  passo successivo.
+
+## Comandi istantanei
+
+Vengono eseguiti in locale, senza chiamare un modello. Schede, cronologia,
+ricarica, seleziona tutto e cerca valgono solo con un browser in primo piano.
+
+| Italiano | English |
+|---|---|
+| `scorri su` / `scorri giù` (anche con un numero: `scorri giù 5`) | `scroll up` / `scroll down` |
+| `pagina su` / `pagina giù` | `page up` / `page down` |
+| `scheda successiva` / `scheda precedente` | `next tab` / `previous tab` |
+| `indietro` / `avanti` | `back` / `forward` |
+| `ricarica`, `aggiorna la pagina` | `reload` |
+| `seleziona tutto` | `select all` |
+| `cerca nella pagina` | `find` |
+| `pulisci lo schermo` | `clear screen` |
+| `apri https://…` | `open https://…` |
+
+## Sicurezza
+
+- **Stop immediato**: tocca il mouse o la tastiera e HandsOff si mette in pausa.
+  Esc due volte, o **Stop**, chiude la sessione.
+- **Conferma prima del danno**: un'azione trattenuta aspetta un clic fisico su
+  **Confirm** nell'HUD e viene scartata dopo 10 secondi. Nessuna richiesta MCP e
+  nessuna risposta di un modello può confermarla.
+
+| Cosa viene trattenuto | Dove |
+|---|---|
+| La richiesta o l'etichetta del bersaglio dice elimina, invia, paga, pubblica, disinstalla, sovrascrivi… (o delete, send, pay, publish, uninstall, overwrite…) | Ovunque |
+| È distruttivo il controllo sotto il punto cliccato, o quello a cui portano un nome o un `#numero` | Windows |
+| Invio o Spazio su un controllo distruttivo che ha il focus | Windows |
+| OK, Sì, Continua, Procedi… in una finestra il cui testo è distruttivo o dice che non si può annullare | Windows |
+
+- **Cosa esce dal tuo computer**: le schermate e la tua richiesta vanno solo al
+  modello che scegli. Con Ollama e Whisper in locale non esce nulla.
+
+Il controllo riconosce delle parole. È una rete minima, non una garanzia: vedi
+[Limiti noti](#limiti-noti).
+
+## Dry run
+
+```sh
+handsoff --dry-run run --text-only
+handsoff mcp --dry-run
+```
+
+Le azioni previste compaiono nell'HUD e su stderr, e non viene inviato nulla:
+
+```text
+dry run: Left click x1 at (801, 504) on button “Salva”
+```
+
+Del testo scritto si registra solo la lunghezza. Applicazioni e link non vengono
+aperti.
+
+## Uso dagli agenti di programmazione (MCP)
+
+```sh
+handsoff mcp --print-config
+```
+
+Poi aggiungilo a Claude Code (`.mcp.json`) o Cursor (`.cursor/mcp.json`):
+
+```json
+{ "mcpServers": { "handsoff": { "command": "/percorso/assoluto/handsoff", "args": ["mcp"] } } }
+```
+
+Su Windows `desktop_observe` restituisce, insieme alla schermata, la lista
+numerata `controls` della finestra in primo piano, e `desktop_act` accetta `#3`
+come query. Un numero viene rifiutato se quel controllo si è spostato o non c'è
+più.
+
+## Limiti noti
+
+- Clic per nome, controlli numerati e le righe della tabella che guardano il
+  controllo funzionano solo su Windows. Su Linux e macOS si valutano solo le
+  parole della richiesta.
+- Il controllo conosce parole inglesi e italiane. Un'icona senza nome, una
+  domanda scritta in altro modo ("Sei proprio sicuro?") o un
+  bersaglio che solo il modello di visione trova vengono valutati con meno
+  informazioni.
+- La finestra viene letta quando l'azione è richiesta. Se UI Automation fallisce
+  o impiega più di 1,5 s, si valuta solo ciò che dice la richiesta.
+- Il testo letto è quello di tutta la finestra in primo piano: un "OK" può
+  essere trattenuto per una riga che non c'entra. In quel caso si sbaglia dalla
+  parte della domanda.
+- Una ricerca richiede da qualche decina a un paio di centinaia di millisecondi
+  nelle applicazioni comuni, e su pagine web molto grandi può arrivare al limite
+  di 1,5 s.
+- La lista numerata viene data ai client MCP. Il cervello integrato di `run`
+  vede i numeri solo quando un nome è ambiguo.
+- Non è ancora stato provato su molti computer reali. I binari non sono firmati
+  con Authenticode.
+
+In programma: clic per nome su Linux (AT-SPI) e macOS (AX), e ripetizione delle
+operazioni già riuscite senza chiamare il modello.
+
+## Sviluppo
+
+```sh
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+cargo deny check
+```
+
+La ricerca per nome è provata su alberi registrati da Esplora file, Edge,
+Calcolatrice e Word (solo nomi, ruoli e posizioni) e con property test; nella CI
+di Windows un test usa una vera finestra Win32. Ogni blocco `unsafe` spiega
+perché è corretto.
+
+Vedi [CONTRIBUTING.md](CONTRIBUTING.md), [docs/RELEASING.md](docs/RELEASING.md)
+e [SECURITY.md](SECURITY.md). Un secondo maintainer per Windows è molto
+benvenuto: vedi [GOVERNANCE.md](GOVERNANCE.md).
+
+## Crediti
+
+HandsOff è un fork di **[DeskDive](https://github.com/lymvista/DeskDive)**
+(MIT OR Apache-2.0). La parte Windows con UI Automation, i controlli numerati e
+il dry run riprendono idee da
+**[Freefall](https://github.com/walidboulanouar/freefall)** (MIT). I crediti di
+DeskDive (opendyv, open-skydive, OPENDIVE, Dexter) sono conservati in
+[NOTICE](NOTICE). Né HandsOff né questi progetti contengono codice di OpenAI.
+
+## Licenza
+
+[MIT](LICENSE-MIT) OR [Apache-2.0](LICENSE-APACHE), a tua scelta © 2026 iAlias
+e i contributori di DeskDive.

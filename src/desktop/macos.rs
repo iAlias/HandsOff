@@ -115,6 +115,7 @@ fn event_error(_: ()) -> DesktopError {
 }
 
 fn check_access() -> Result<(), DesktopError> {
+    // SAFETY: a permission query with no arguments.
     if !unsafe { CGPreflightPostEventAccess() } {
         return Err(DesktopError::Unavailable(
             "CGPreflightPostEventAccess".into(),
@@ -273,6 +274,7 @@ impl Driver for MacDesktop {
             .find(|s| s.points.contains(&p))
             .map(|s| {
                 let (x, y) = s.to_pixels(p);
+                // SAFETY: takes two enum values and returns the button state.
                 let down = |b| unsafe { CGEventSourceButtonState(Source::CombinedSessionState, b) };
                 (x, y, down(Button::Left), down(Button::Right))
             }))
@@ -324,6 +326,7 @@ impl Driver for MacDesktop {
         let p = self.input.lock().unwrap().moved.map_or_else(cursor, Ok)?;
         check_access()?;
         // The create-rule event is released after posting, just as CGEvent::drop does.
+        // SAFETY: `wheel` is checked for null before use and released once, after posting copies it; `p` is passed by value.
         unsafe {
             let wheel = CGEventCreateScrollWheelEvent2(
                 std::ptr::null_mut(),
@@ -383,7 +386,9 @@ impl Driver for MacDesktop {
         Capabilities {
             capture,
             capture_exclusion,
+            // SAFETY: a permission query with no arguments.
             input_injection: unsafe { CGPreflightPostEventAccess() },
+            // SAFETY: a permission query with no arguments.
             physical_input_monitoring: unsafe { CGPreflightListenEventAccess() },
         }
     }

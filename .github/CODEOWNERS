@@ -1,0 +1,7 @@
+# Who reviews what. A platform maintainer, once there is one, is added per path.
+*                     @iAlias
+/src/desktop/win32*   @iAlias
+/src/desktop/accessibility.rs @iAlias
+/src/overlay/win32.rs @iAlias
+# Safety invariants stay with the owner.
+/src/control/gate.rs  @iAlias

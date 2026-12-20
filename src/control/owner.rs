@@ -7,13 +7,14 @@ use futures::{StreamExt, future::BoxFuture, stream::BoxStream};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::desktop::{InputEvent, InputKind, InputSource};
+use crate::desktop::{InputEvent, InputKind, InputSource, accessibility::Element};
 use crate::models::{BrainEvent, BrainInput, Ctx, Output, SpeechEvent};
 use crate::overlay::{HudContext, HudCue, HudCueKind, HudPhase, OverlayEvent, PillState, Scene};
 
 use super::{work::Work, *};
 use SessionState::*;
 
+mod aim;
 mod dialogue;
 use dialogue::{BrainStep, Destination, Dialogue, Microphone};
 mod feedback;
@@ -116,6 +117,8 @@ pub(super) struct Owner {
     last_escape: Option<Instant>,
     takeover_until: Option<Instant>,
     repeats: gate::RepeatGuard,
+    /// Controls numbered by the last listing, for "#n" queries.
+    listed: Vec<Element>,
     pending: Option<Pending>,
     active_command: Option<String>,
     hud_command: Option<Arc<str>>,
@@ -160,6 +163,7 @@ impl Owner {
             shapes: Vec::new(),
             last_escape: None,
             takeover_until: None,
+            listed: Vec::new(),
             repeats: gate::RepeatGuard::default(),
             pending: None,
             active_command: None,
@@ -280,6 +284,14 @@ impl Owner {
                             let result = work.capture(request).await;
                             (work, Completion::Observed(reply, result))
                         }));
+                    }
+                    Some(Request::Controls(reply)) => {
+                        let listed = if blocked(self.status.state) {
+                            Err(ControlError::Blocked(self.status.state))
+                        } else {
+                            Ok(self.list().await)
+                        };
+                        let _ = reply.send(listed);
                     }
                     None => break,
                 },
@@ -727,11 +739,21 @@ impl Owner {
             self.respond(reply, result);
             return;
         }
-        let gate = gate::classify(
-            &update,
-            self.status.next_seq - 1,
-            self.config.review_timeout,
-        );
+        let (update, held) = match self.aim(update).await {
+            Ok(aimed) => aimed,
+            Err(reason) => {
+                self.respond(reply, Ok(ResultMsg::Failed(reason)));
+                return;
+            }
+        };
+        let review_id = self.status.next_seq - 1;
+        let mut gate = gate::classify(&update, review_id, self.config.review_timeout);
+        if held.is_some() && gate == Gate::Allow {
+            gate = Gate::Review {
+                review_id,
+                deadline: Instant::now() + self.config.review_timeout,
+            };
+        }
         if let Gate::Block(reason) = gate {
             self.respond(reply, Ok(ResultMsg::Failed(reason)));
             return;
@@ -753,7 +775,11 @@ impl Owner {
             review_id,
         } = gate
         {
-            self.propose(update, reply, review_id, deadline);
+            let summary = match held {
+                Some(what) => gate::held_summary(&update, &what),
+                None => gate::summary(&update),
+            };
+            self.propose(update, summary, reply, review_id, deadline);
             return;
         }
         self.execute(update, reply);

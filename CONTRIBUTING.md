@@ -1,6 +1,6 @@
 # Contributing to HandsOff
 
-HandsOff is built around a small core (~17 MB single native binary) and fast iteration. Because the primary maintainer's workstation runs Linux X11, community contributions across macOS, Windows, Wayland compositors, and local model setups are essential. See [`GOVERNANCE.md`](GOVERNANCE.md) for priority platform areas and the path to becoming a Triage Collaborator or Platform Maintainer.
+HandsOff is built around a small core (~17 MB single native binary) and fast iteration. The maintainer develops on Windows 11, so community contributions across macOS, Linux X11, Wayland compositors, and local model setups are essential. See [`GOVERNANCE.md`](GOVERNANCE.md) for priority platform areas and the path to becoming a Triage Collaborator or Platform Maintainer.
 
 HandsOff follows an **open intake, strict merge bar** workflow: opening a PR is lightweight, while safety, licensing, binary-size, and verification standards before merge remain strict.
 
@@ -17,7 +17,7 @@ You do not need prior issue approval before opening a PR for:
 
 ### Discuss first (recommended for major changes)
 
-For changes that modify core traits ([`DesktopBackend`](src/desktop/mod.rs), [`Overlay`](src/overlay/mod.rs), [`AudioBackend`](src/audio/mod.rs), [`Brain` / `Motor` / `Verify`](src/models/mod.rs)), add dependencies that meaningfully grow the ~17 MB release binary, touch safety gates (physical takeover or `Confirm`), or introduce a large new feature, open a short Issue or [Discussion](https://github.com/iAlias/handsoff/discussions) first so we can align on scope and avoid rework.
+For changes that modify core traits ([`DesktopBackend`](src/desktop/mod.rs), [`Overlay`](src/overlay/mod.rs), [`AudioBackend`](src/audio/mod.rs), [`Brain` / `Motor` / `Verify`](src/models/mod.rs)), add dependencies that meaningfully grow the ~17 MB release binary, touch safety gates (physical takeover or `Confirm`), or introduce a large new feature, open a short [issue](https://github.com/iAlias/HandsOff/issues) first so we can align on scope and avoid rework.
 
 ### Out-of-scope PRs
 
@@ -25,7 +25,7 @@ Unsolicited badge-only edits, drive-by repo-wide formatting sweeps, speculative 
 
 ### Questions and setup help
 
-Use [GitHub Discussions](https://github.com/iAlias/handsoff/discussions) for installation questions, routing configs, and local model setups instead of opening an issue.
+Installation questions, routing configs and local model setups are welcome as [issues](https://github.com/iAlias/HandsOff/issues).
 
 Community expectations are in the [Code of Conduct](CODE_OF_CONDUCT.md).
 
@@ -120,6 +120,7 @@ Use Rust 1.89 or newer. Run these checks for your platform before submitting:
 cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+cargo deny check    # needs cargo-deny; CI runs it too
 sh -n scripts/install.sh
 ```
 

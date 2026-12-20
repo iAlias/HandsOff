@@ -81,15 +81,47 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # Keyless Sigstore attestations, signed with this workflow's identity.
+      id-token: write
+      attestations: write
 
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # Before the artifacts arrive, so it describes the source and its lockfile.
+      - name: Generate SBOM
+        uses: anchore/sbom-action@v0
+        with:
+          path: .
+          format: spdx-json
+          output-file: handsoff-sbom.spdx.json
+          upload-artifact: false
+
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
           merge-multiple: true
 
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            artifacts/handsoff-*.tar.gz
+            artifacts/handsoff-*.zip
+
+      - name: Attest SBOM
+        uses: actions/attest-sbom@v2
+        with:
+          subject-path: |
+            artifacts/handsoff-*.tar.gz
+            artifacts/handsoff-*.zip
+          sbom-path: handsoff-sbom.spdx.json
+
       - name: Compute SHA256SUMS
         run: |
+          cp handsoff-sbom.spdx.json artifacts/
           cd artifacts
           sha256sum handsoff-* > SHA256SUMS
 

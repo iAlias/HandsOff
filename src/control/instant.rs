@@ -33,7 +33,9 @@ pub(super) async fn execute(
         Update::SemanticAction { intent, target, .. } if intent == "open_url" => {
             let before = work.before().await?;
             let started_at = Instant::now();
-            work.wait(native::launch(&intent, &target)).await?;
+            if !work.desktop.dry_run() {
+                work.wait(native::launch(&intent, &target)).await?;
+            }
             Receipt {
                 observation_id: before.observation_id,
                 started_at,
@@ -61,12 +63,18 @@ pub(super) fn parse(text: &str) -> Option<Update> {
     {
         return None;
     }
-    if lower.starts_with("open ") {
-        return open_url(text["open ".len()..].trim());
+    for verb in ["open ", "apri "] {
+        if lower.starts_with(verb) {
+            return open_url(text[verb.len()..].trim());
+        }
     }
 
-    let phrase = lower.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
-    let phrase = phrase.trim_end_matches(['.', '!', '。', '！']);
+    let phrase = text
+        .to_lowercase()
+        .split_ascii_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let phrase = english(phrase.trim_end_matches(['.', '!', '。', '！']));
     let action = match phrase {
         "clear" | "clear screen" | "clear annotations" | "clear overlay" | "清除标注"
         | "清空标注" => Action::Clear,
@@ -83,13 +91,13 @@ pub(super) fn parse_browser(text: &str, active_window: Option<&WindowInfo>) -> O
         return None;
     }
     let phrase = text
-        .to_ascii_lowercase()
+        .to_lowercase()
         .split_ascii_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
     let mac = cfg!(target_os = "macos");
     let modifier = if mac { "Cmd" } else { "Ctrl" };
-    let keys: &[&str] = match phrase.trim_end_matches(['.', '!', '。', '！']) {
+    let keys: &[&str] = match english(phrase.trim_end_matches(['.', '!', '。', '！'])) {
         "next tab" | "下一个标签页" => &["Ctrl", "Tab"],
         "previous tab" | "prev tab" | "上一个标签页" => &["Ctrl", "Shift", "Tab"],
         "select all" | "全选" => &[modifier, "a"],
@@ -127,6 +135,25 @@ fn open_url(target: &str) -> Option<Update> {
     })
 }
 
+/// Italian wording for the same commands.
+fn english(phrase: &str) -> &str {
+    match phrase {
+        "pulisci lo schermo" | "cancella le annotazioni" => "clear screen",
+        "pagina su" => "page up",
+        "pagina giù" | "pagina giu" => "page down",
+        "scorri su" | "scorri in alto" => "scroll up",
+        "scorri giù" | "scorri giu" | "scorri in basso" => "scroll down",
+        "scheda successiva" => "next tab",
+        "scheda precedente" => "previous tab",
+        "seleziona tutto" => "select all",
+        "ricarica" | "ricarica la pagina" | "aggiorna la pagina" => "reload",
+        "indietro" | "torna indietro" => "back",
+        "avanti" | "vai avanti" => "forward",
+        "cerca nella pagina" => "find",
+        other => other,
+    }
+}
+
 fn scroll_delta(phrase: &str) -> Option<i32> {
     // The desktop backends use positive for up (X11 button 4) and negative
     // for down (X11 button 5).
@@ -136,10 +163,13 @@ fn scroll_delta(phrase: &str) -> Option<i32> {
         "page up" => Some(8),
         "page down" => Some(-8),
         _ => {
-            let (direction, count) = phrase.strip_prefix("scroll ")?.split_once(' ')?;
+            let rest = phrase
+                .strip_prefix("scroll ")
+                .or_else(|| phrase.strip_prefix("scorri "))?;
+            let (direction, count) = rest.split_once(' ')?;
             let sign = match direction {
-                "up" => 1,
-                "down" => -1,
+                "up" | "su" => 1,
+                "down" | "giù" | "giu" => -1,
                 _ => return None,
             };
             if !count.bytes().all(|c| c.is_ascii_digit()) {
@@ -342,6 +372,57 @@ mod tests {
         assert_eq!(
             parse_browser("NEXT TAB!", Some(&window("", "Inbox — Microsoft Edge"))),
             next
+        );
+    }
+
+    #[test]
+    fn italian_phrases_do_what_the_english_ones_do() {
+        for (italian, english) in [
+            ("scorri su", "scroll up"),
+            ("Scorri in alto.", "scroll up"),
+            ("scorri giù", "scroll down"),
+            ("scorri giu 5", "scroll down 5"),
+            ("scorri in basso", "scroll down"),
+            ("pagina su", "page up"),
+            ("pagina giù", "page down"),
+            ("pulisci lo schermo", "clear screen"),
+            ("cancella le annotazioni", "clear annotations"),
+            ("apri https://example.com/a", "open https://example.com/a"),
+        ] {
+            assert!(parse(english).is_some(), "{english}");
+            assert_eq!(parse(italian), parse(english), "{italian}");
+        }
+        let firefox = WindowInfo {
+            id: String::new(),
+            title: "Inbox".into(),
+            app: Some("Firefox".into()),
+            bounds: None,
+        };
+        for (italian, english) in [
+            ("scheda successiva", "next tab"),
+            ("scheda precedente", "previous tab"),
+            ("seleziona tutto", "select all"),
+            ("ricarica", "reload"),
+            ("aggiorna la pagina", "reload"),
+            ("indietro", "back"),
+            ("avanti", "forward"),
+            ("cerca nella pagina", "find"),
+        ] {
+            assert!(
+                parse_browser(english, Some(&firefox)).is_some(),
+                "{english}"
+            );
+            assert_eq!(
+                parse_browser(italian, Some(&firefox)),
+                parse_browser(english, Some(&firefox)),
+                "{italian}"
+            );
+        }
+        // More than the command is a request for the model, not a shortcut.
+        assert_eq!(parse("scorri giù fino al fondo"), None);
+        assert_eq!(
+            parse_browser("seleziona tutto e cancella", Some(&firefox)),
+            None
         );
     }
 

@@ -14,7 +14,10 @@ use futures::{
 use handsoff::{
     audio::{AudioBackend, AudioError},
     control::{ControlConfig, ControlHandle, ControlStatus, Envelope, start_control},
-    desktop::*,
+    desktop::{
+        accessibility::{Element, Role},
+        *,
+    },
     models::*,
     overlay::*,
 };
@@ -71,6 +74,8 @@ pub struct Harness {
     pub stall_prompt: AtomicBool,
     pub stall_canvas: AtomicBool,
     pub applied: Mutex<Vec<(u64, Primitive)>>,
+    pub controls: Mutex<Vec<Element>>,
+    pub focused: Mutex<Option<Element>>,
     pub scenes: Mutex<Vec<Scene>>,
     pub trace: Mutex<Vec<&'static str>>,
 }
@@ -87,9 +92,13 @@ pub fn config() -> ControlConfig {
 
 impl Harness {
     pub async fn start(self: &Arc<Self>) -> ControlHandle {
+        self.start_on(self.clone()).await
+    }
+
+    pub async fn start_on(self: &Arc<Self>, desktop: Arc<dyn DesktopBackend>) -> ControlHandle {
         start_control(
             config(),
-            self.clone(),
+            desktop,
             self.clone(),
             Some(self.clone()),
             ModelBundle {
@@ -217,6 +226,25 @@ impl DesktopBackend for Harness {
             input_injection: !self.capture_only.load(Ordering::Relaxed),
             physical_input_monitoring: true,
         }
+    }
+
+    fn controls(&self) -> BoxFuture<'_, Vec<Element>> {
+        let controls = self.controls.lock().unwrap().clone();
+        Box::pin(async { controls })
+    }
+
+    fn control(&self, at: Option<(i32, i32)>) -> BoxFuture<'_, Option<Element>> {
+        let found = match at {
+            Some((x, y)) => self
+                .controls
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|e| e.role != Role::Text && e.bounds.contains(x, y))
+                .cloned(),
+            None => self.focused.lock().unwrap().clone(),
+        };
+        Box::pin(async { found })
     }
 }
 
