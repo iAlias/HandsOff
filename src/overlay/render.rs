@@ -951,6 +951,88 @@ mod orb_tests {
         sheet.save(out).unwrap();
     }
 
+    /// The bar in each state, on a plain background, for the README:
+    /// `HANDSOFF_HUD_OUT=docs/hud.png cargo test --lib hud_sheet -- --ignored`
+    #[test]
+    #[ignore = "writes an image for a person to look at"]
+    fn hud_sheet() {
+        let out = std::env::var("HANDSOFF_HUD_OUT").expect("HANDSOFF_HUD_OUT");
+        let review = PillState::Reviewing(ReviewPrompt {
+            review_id: 1,
+            summary: "OK (Delete the file?)".into(),
+            deadline: Instant::now() + std::time::Duration::from_secs(9),
+        });
+        let mut renderer = Renderer::new();
+        let rows: Vec<(PillState, &str, Option<HudPhase>, Option<f32>)> = vec![
+            (PillState::Ready, "", None, None),
+            (
+                PillState::Listening,
+                "open the settings and",
+                None,
+                Some(0.9),
+            ),
+            (
+                PillState::Running,
+                "Open the Settings app",
+                Some(HudPhase::Clicking),
+                Some(0.6),
+            ),
+            (review, "", None, None),
+            (PillState::Paused, "", None, None),
+        ];
+        let scale = 2u32;
+        let mut frames = Vec::new();
+        for (state, command, phase, t) in rows {
+            let mut s = scene(state.clone());
+            s.bounds.width = 1400;
+            let layout = PillLayout::with_options(
+                &s,
+                s.bounds,
+                HudOptions {
+                    top_offset: 0,
+                    scale: Some(scale as f32),
+                },
+            );
+            let pill = renderer.pill(&state, &layout, command, phase).unwrap();
+            let frame = match t {
+                Some(t) => orb_at(&pill, &layout, &state, t),
+                None => pill,
+            };
+            frames.push(frame);
+        }
+        let width = frames.iter().map(|f| f.width()).max().unwrap() + 80;
+        let height: u32 = frames.iter().map(|f| f.height() + 36).sum::<u32>() + 36;
+        let mut sheet = image::RgbaImage::from_fn(width, height, |_, y| {
+            let shade = 226 + (y * 14 / height) as u8;
+            image::Rgba([shade, shade + 3, shade + 8, 255])
+        });
+        let mut top = 36;
+        for frame in &frames {
+            let left = (width - frame.width()) / 2;
+            for y in 0..frame.height() {
+                for x in 0..frame.width() {
+                    let c = frame.pixel(x, y).unwrap();
+                    let a = f32::from(c.alpha()) / 255.;
+                    let back = *sheet.get_pixel(left + x, top + y);
+                    // Premultiplied source over the background.
+                    let mix = |s: u8, b: u8| (f32::from(s) + f32::from(b) * (1. - a)).round() as u8;
+                    sheet.put_pixel(
+                        left + x,
+                        top + y,
+                        image::Rgba([
+                            mix(c.red(), back[0]),
+                            mix(c.green(), back[1]),
+                            mix(c.blue(), back[2]),
+                            255,
+                        ]),
+                    );
+                }
+            }
+            top += frame.height() + 36;
+        }
+        sheet.save(out).unwrap();
+    }
+
     #[test]
     fn each_state_has_its_own_colour() {
         let mean = |state: PillState| {
