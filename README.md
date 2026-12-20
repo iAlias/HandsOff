@@ -46,8 +46,8 @@ and it judges what a click would really press before doing it.
 
 ## What HandsOff adds
 
-All of these need the UI Automation tree, so they work on **Windows**, except
-the Italian commands and the dry run.
+The first five rows read the UI Automation tree and the settings window is a
+Windows window, so those are for **Windows**. The rest works everywhere.
 
 | Feature | What it does |
 |---|---|
@@ -58,6 +58,8 @@ the Italian commands and the dry run.
 | **Contextual gate** | "OK" inside a "Delete the file?" dialog is held for **Confirm**, whether it is clicked by name, by point or with Enter. |
 | **Dry run** | See what would be clicked and typed. Nothing is sent. |
 | **Italian** | Destructive words, instant commands and `apri <url>`. |
+| **Settings window** | Double-click `handsoff.exe`: API keys, typing or voice, Claude Code, all in a window. No terminal. |
+| **Status orb** | The light on the bar is a small orb of moving colour: warm while it listens, cool while it works, still when it waits. |
 
 Password fields are never read: only names, roles, positions and the enabled
 state are collected.
@@ -90,6 +92,16 @@ Linux/macOS one falls back to building with Cargo and the Windows one stops.
 > build yourself (`os error 4551`). HandsOff is not Authenticode-signed yet.
 
 ## Quick start
+
+**On Windows, double-click `handsoff.exe`.** A window opens where you paste an API
+key, choose between typing and speaking, and connect Claude Code if you want
+to. Nothing to type in a terminal. **Start HandsOff** then shows the bar at the
+top of the screen: type your commands there (or speak, in voice mode). Closing
+the window ends the session.
+
+![The HandsOff bar: ready, listening, working, waiting for Confirm, paused](docs/hud.png)
+
+From a terminal, on any system:
 
 1. Check your setup. No key is needed.
 
@@ -223,6 +235,16 @@ number is refused if that control has moved or gone.
   can reach the 1.5 s limit on very large web pages.
 - The numbered list is given to MCP clients. The built-in `run` brain sees
   numbers only when a name is ambiguous.
+- The settings window is Windows only. Elsewhere, use the command line.
+- API keys are kept as plain text in `~/.config/handsoff/env`, protected only
+  by your user profile, as before. The window edits that same file.
+- "Connect to Claude Code" runs `claude mcp add --scope user` for you. It needs
+  the `claude` command, and it records the path of this `handsoff.exe`: connect
+  again if you move it.
+- The window is about 620 logical pixels tall, which does not fit a 1080p
+  screen scaled above 150%.
+- The orb is small, the size of an icon on the bar. It does not follow your
+  voice level yet.
 - Not yet tried on many real desktops. Binaries are not Authenticode-signed.
 
 Planned: click by name on Linux (AT-SPI) and macOS (AX), and replaying tasks

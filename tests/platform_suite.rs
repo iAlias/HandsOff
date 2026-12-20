@@ -381,11 +381,10 @@ async fn overlay_rasterizes_four_shapes_and_hides_nested_captures() {
     }
     assert_eq!(frame.canvas.pixel(160, 210).unwrap().alpha(), 0);
     assert_eq!(frame.pill.pixel(0, 0).unwrap().alpha(), 0);
+    // The status orb: opaque, and cool while the model works.
     let orb = frame.pill.pixel(24, 28).unwrap();
-    assert_eq!(
-        [orb.red(), orb.green(), orb.blue(), orb.alpha()],
-        [34, 197, 94, 255]
-    );
+    assert_eq!(orb.alpha(), 255);
+    assert!(orb.blue() > orb.red(), "{orb:?}");
     let outline = frame.canvas.pixel(300, 350).unwrap();
     assert_eq!(
         [outline.red(), outline.green(), outline.blue()],

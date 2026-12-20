@@ -46,8 +46,9 @@ prima di agire valuta che cosa premerebbe davvero quel clic.
 
 ## Cosa aggiunge HandsOff
 
-Queste funzioni leggono l'albero UI Automation, quindi funzionano su
-**Windows**, tranne i comandi italiani e il dry run.
+Le prime cinque righe leggono l'albero UI Automation e la finestra delle
+impostazioni è una finestra di Windows: sono per **Windows**. Il resto funziona
+ovunque.
 
 | Funzione | Cosa fa |
 |---|---|
@@ -58,6 +59,8 @@ Queste funzioni leggono l'albero UI Automation, quindi funzionano su
 | **Conferma contestuale** | "OK" dentro la finestra "Eliminare il file?" resta in attesa di **Confirm**, che il clic arrivi per nome, per punto o con Invio. |
 | **Dry run** | Vedi cosa verrebbe cliccato e scritto. Non viene inviato nulla. |
 | **Italiano** | Parole distruttive, comandi istantanei e `apri <url>`. |
+| **Finestra delle impostazioni** | Doppio clic su `handsoff.exe`: chiavi API, scrivere o parlare, Claude Code, tutto in una finestra. Niente terminale. |
+| **Pallina di stato** | La luce sulla barra è una piccola sfera di colori in movimento: calda mentre ascolta, fredda mentre lavora, ferma quando aspetta. |
 
 I campi password non vengono mai letti: si raccolgono solo nomi, ruoli,
 posizioni e stato abilitato.
@@ -93,6 +96,16 @@ ferma.
 > Authenticode.
 
 ## Avvio rapido
+
+**Su Windows, fai doppio clic su `handsoff.exe`.** Si apre una finestra dove incolli
+una chiave API, scegli se scrivere o parlare e, se vuoi, colleghi Claude Code.
+Non c'è niente da digitare in un terminale. **Avvia HandsOff** mostra poi la
+barra in alto sullo schermo: scrivi lì i comandi (o parla, in modalità voce).
+Chiudere la finestra termina la sessione.
+
+![La barra di HandsOff: pronta, in ascolto, al lavoro, in attesa di Confirm, in pausa](docs/hud.png)
+
+Da terminale, su qualsiasi sistema:
 
 1. Controlla la configurazione. Non serve nessuna chiave.
 
@@ -235,6 +248,17 @@ più.
   di 1,5 s.
 - La lista numerata viene data ai client MCP. Il cervello integrato di `run`
   vede i numeri solo quando un nome è ambiguo.
+- La finestra delle impostazioni c'è solo su Windows. Altrove si usa la riga di
+  comando.
+- Le chiavi API restano in chiaro in `~/.config/handsoff/env`, protette solo dal
+  tuo profilo utente, come prima. La finestra modifica quello stesso file.
+- "Collega a Claude Code" esegue per te `claude mcp add --scope user`. Serve il
+  comando `claude` e viene registrato il percorso di questo `handsoff.exe`: se lo
+  sposti, collega di nuovo.
+- La finestra è alta circa 620 pixel logici, quindi non entra in uno schermo
+  1080p scalato oltre il 150%.
+- La pallina è piccola, come un'icona sulla barra. Non segue ancora il volume
+  della voce.
 - Non è ancora stato provato su molti computer reali. I binari non sono firmati
   con Authenticode.
 

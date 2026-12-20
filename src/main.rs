@@ -18,6 +18,8 @@ use handsoff::{
 use tracing_subscriber::{EnvFilter, Layer, layer::SubscriberExt, util::SubscriberInitExt};
 
 mod doctor;
+#[cfg(windows)]
+mod gui;
 #[cfg(target_os = "linux")]
 mod headless;
 mod interactive;
@@ -539,6 +541,11 @@ fn dispatch(cli: Cli) -> Result<(), Error> {
 }
 
 fn main() -> ExitCode {
+    // Opened with a double-click, or with no arguments at all: the settings window.
+    #[cfg(windows)]
+    if std::env::args_os().len() == 1 {
+        return gui::run();
+    }
     match dispatch(Cli::parse()) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

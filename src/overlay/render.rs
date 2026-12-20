@@ -292,17 +292,7 @@ impl Renderer {
             PillState::Ready => Color::rgb(214, 211, 203),
             PillState::Terminated => Color::rgb(113, 117, 126),
         };
-        let (cx, cy) = (24.0 * s, layout.orb.y as f32 + 18.0 * s);
-        for (radius, color) in [
-            (11.0, Color::rgba(orb.r(), orb.g(), orb.b(), 45)),
-            (6.0, orb),
-        ] {
-            fill(
-                &mut p,
-                &PathBuilder::from_circle(cx, cy, radius * s).unwrap(),
-                color,
-            );
-        }
+        draw_orb(&mut p, layout, state, 0.0);
         self.status(&mut p, layout, state, phase, orb);
         self.editor(&mut p, layout, command, *state == PillState::Editing);
         self.buttons(&mut p, layout);
@@ -451,23 +441,146 @@ impl HudPhase {
     }
 }
 
+/// The pill with its orb at `elapsed` seconds. Only the orb's box changes.
 pub(super) fn breathe(base: &Pixmap, layout: &PillLayout, listening: bool, elapsed: f32) -> Pixmap {
-    let mut p = base.clone();
-    let s = layout.scale;
-    let amplitude = 0.5 - 0.5 * (elapsed * std::f32::consts::TAU / 2.).cos();
-    let color = if listening {
-        ACCENT
+    let state = if listening {
+        PillState::Listening
     } else {
-        Color::rgb(34, 197, 94)
+        PillState::Running
     };
-    if let Some(circle) = PathBuilder::from_circle(
-        24. * s,
-        layout.orb.y as f32 + 18. * s,
-        (10. + 5. * amplitude) * s,
-    ) {
-        fill(&mut p, &circle, alpha(color, 0.08 + 0.17 * amplitude));
-    }
+    orb_at(base, layout, &state, elapsed)
+}
+
+fn orb_at(base: &Pixmap, layout: &PillLayout, state: &PillState, elapsed: f32) -> Pixmap {
+    let mut p = base.clone();
+    draw_orb(&mut p, layout, state, elapsed);
     p
+}
+
+/// Three colours that drift through each other inside a glass ball, as in a
+/// voice assistant. Warm while listening, cool while working, and still
+/// otherwise, so a waiting HUD costs no frames.
+struct Look {
+    colors: [Color; 3],
+    /// Seconds of drift per second of wall clock. Zero holds it still.
+    speed: f32,
+    /// How far the ball swells and shrinks, as a fraction of its radius.
+    swell: f32,
+}
+
+fn look(state: &PillState) -> Look {
+    let (colors, speed, swell) = match state {
+        PillState::Listening => ([(255, 94, 58), (255, 64, 129), (255, 196, 64)], 1.7, 0.10),
+        PillState::Running => ([(66, 133, 244), (155, 114, 255), (45, 212, 235)], 2.3, 0.05),
+        PillState::Editing => ([(255, 94, 58), (255, 64, 129), (255, 196, 64)], 0., 0.),
+        PillState::Ready => ([(170, 184, 206), (120, 140, 175), (225, 230, 240)], 0., 0.),
+        PillState::Reviewing(_) | PillState::Paused => {
+            ([(245, 158, 11), (251, 113, 44), (253, 205, 100)], 0., 0.)
+        }
+        PillState::Terminated => ([(113, 117, 126), (85, 89, 98), (140, 144, 152)], 0., 0.),
+    };
+    Look {
+        colors: colors.map(|(r, g, b)| Color::rgb(r, g, b)),
+        speed,
+        swell,
+    }
+}
+
+fn shade(c: Color, opacity: f32) -> tiny_skia::Color {
+    tiny_skia::Color::from_rgba8(c.r(), c.g(), c.b(), (255. * opacity.clamp(0., 1.)) as u8)
+}
+
+/// A soft round spot: `c` at the middle, clear at `radius`.
+fn glow(
+    at: (f32, f32),
+    radius: f32,
+    c: Color,
+    peak: f32,
+    mode: tiny_skia::BlendMode,
+) -> Paint<'static> {
+    let stops = vec![
+        tiny_skia::GradientStop::new(0., shade(c, peak)),
+        tiny_skia::GradientStop::new(0.5, shade(c, peak * 0.45)),
+        tiny_skia::GradientStop::new(1., shade(c, 0.)),
+    ];
+    let mut paint = Paint {
+        blend_mode: mode,
+        anti_alias: true,
+        ..Paint::default()
+    };
+    if let Some(shader) = tiny_skia::RadialGradient::new(
+        tiny_skia::Point::from_xy(at.0, at.1),
+        0.,
+        tiny_skia::Point::from_xy(at.0, at.1),
+        radius,
+        stops,
+        tiny_skia::SpreadMode::Pad,
+        Transform::identity(),
+    ) {
+        paint.shader = shader;
+    }
+    paint
+}
+
+/// Paint the orb into its box in the pill, replacing what was there.
+fn draw_orb(p: &mut Pixmap, layout: &PillLayout, state: &PillState, elapsed: f32) {
+    use tiny_skia::BlendMode::SourceOver;
+    let s = layout.scale;
+    let look = look(state);
+    let t = elapsed * look.speed;
+    let (cx, cy) = (24. * s, layout.orb.y as f32 + 18. * s);
+    // Largest case: 12 * 1.1 + the 2 px halo stays inside the 15.5 px wipe.
+    let r = 12. * s * (1. + look.swell * (t * 1.6).sin());
+    // Wipe the previous frame: the box is plain pill background.
+    if let Some(box_) = PathBuilder::from_circle(cx, cy, 15.5 * s) {
+        let mut paint = paint(DARK);
+        paint.blend_mode = tiny_skia::BlendMode::Source;
+        p.fill_path(
+            &box_,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
+    }
+    let Some(disc) = PathBuilder::from_circle(cx, cy, r) else {
+        return;
+    };
+    let spot = |p: &mut Pixmap, path: &Path, paint: &Paint| {
+        p.fill_path(path, paint, FillRule::Winding, Transform::identity(), None);
+    };
+    // Halo, then a dark ball for the colours to move over.
+    if let Some(halo) = PathBuilder::from_circle(cx, cy, r + 2. * s) {
+        let paint = glow((cx, cy), r + 2. * s, look.colors[0], 0.32, SourceOver);
+        spot(p, &halo, &paint);
+    }
+    let mut ball = paint(Color::rgb(12, 13, 18));
+    ball.anti_alias = true;
+    spot(p, &disc, &ball);
+    for k in 0..4 {
+        let phase = k as f32 * 1.7;
+        let dir = if k % 2 == 0 { 1. } else { -1. };
+        let angle = phase + dir * t * (0.9 + 0.3 * k as f32);
+        let reach = r * (0.50 + 0.20 * (t * (0.7 + 0.25 * k as f32) + phase * 1.3).sin());
+        let at = (cx + reach * angle.cos(), cy + reach * angle.sin());
+        let size = r * (0.85 + 0.2 * (t * 1.1 + k as f32 * 2.).sin());
+        // Filling the ball itself clips each spot to it.
+        spot(
+            p,
+            &disc,
+            &glow(at, size, look.colors[k % 3], 0.85, SourceOver),
+        );
+    }
+    // Glass: a bright spot near the top left and a faint rim.
+    let shine = glow(
+        (cx - 0.3 * r, cy - 0.45 * r),
+        0.65 * r,
+        WHITE,
+        0.32,
+        SourceOver,
+    );
+    spot(p, &disc, &shine);
+    stroke(p, &disc, alpha(WHITE, 0.22), 0.8 * s);
 }
 
 fn alpha(c: Color, opacity: f32) -> Color {
@@ -688,4 +801,258 @@ pub(super) fn halo(
         },
         patch,
     ))
+}
+
+#[cfg(test)]
+mod orb_tests {
+    use super::*;
+
+    fn scene(pill: PillState) -> Scene {
+        Scene {
+            revision: 1,
+            bounds: Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            },
+            shapes: Vec::new(),
+            pill,
+        }
+    }
+
+    fn base(state: PillState) -> (Pixmap, PillLayout) {
+        let scene = scene(state.clone());
+        let layout = PillLayout::new(&scene, scene.bounds);
+        let pill = Renderer::new().pill(&state, &layout, "", None).unwrap();
+        (pill, layout)
+    }
+
+    fn pixel(p: &Pixmap, x: u32, y: u32) -> [u8; 4] {
+        let c = p.pixel(x, y).unwrap();
+        [c.red(), c.green(), c.blue(), c.alpha()]
+    }
+
+    fn within(r: Rect, x: u32, y: u32) -> bool {
+        r.contains(x as i32, y as i32)
+    }
+
+    fn orb_pixels(p: &Pixmap, layout: &PillLayout) -> Vec<[u8; 4]> {
+        let r = layout.orb;
+        (r.y as u32..r.y as u32 + r.height)
+            .flat_map(|y| (r.x as u32..r.x as u32 + r.width).map(move |x| (x, y)))
+            .map(|(x, y)| pixel(p, x, y))
+            .collect()
+    }
+
+    #[test]
+    fn the_orb_only_changes_pixels_inside_its_box() {
+        for (state, listening) in [(PillState::Listening, true), (PillState::Running, false)] {
+            let (pill, layout) = base(state);
+            for t in [0.0, 0.4, 1.1, 2.7] {
+                let frame = breathe(&pill, &layout, listening, t);
+                for y in 0..pill.height() {
+                    for x in 0..pill.width() {
+                        if !within(layout.orb, x, y) {
+                            assert_eq!(
+                                pixel(&frame, x, y),
+                                pixel(&pill, x, y),
+                                "({x}, {y}) at {t}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_listening_or_working_orb_keeps_moving() {
+        for (state, listening) in [(PillState::Listening, true), (PillState::Running, false)] {
+            let (pill, layout) = base(state);
+            let a = orb_pixels(&breathe(&pill, &layout, listening, 0.0), &layout);
+            let b = orb_pixels(&breathe(&pill, &layout, listening, 0.45), &layout);
+            let moved = a.iter().zip(&b).filter(|(a, b)| a != b).count();
+            assert!(moved > 60, "only {moved} pixels moved");
+        }
+    }
+
+    #[test]
+    fn the_orb_is_a_blend_of_colours_not_a_dot() {
+        let (pill, layout) = base(PillState::Listening);
+        let frame = breathe(&pill, &layout, true, 0.7);
+        let mut shades: Vec<[u8; 3]> = orb_pixels(&frame, &layout)
+            .into_iter()
+            .filter(|c| c[3] > 200)
+            .map(|c| [c[0] >> 4, c[1] >> 4, c[2] >> 4])
+            .collect();
+        shades.sort_unstable();
+        shades.dedup();
+        assert!(shades.len() >= 40, "{} shades", shades.len());
+    }
+
+    #[test]
+    fn states_that_wait_show_the_same_orb_at_any_time() {
+        for state in [PillState::Ready, PillState::Paused, PillState::Terminated] {
+            let (pill, layout) = base(state.clone());
+            let first = orb_pixels(&orb_at(&pill, &layout, &state, 0.0), &layout);
+            let later = orb_pixels(&orb_at(&pill, &layout, &state, 3.3), &layout);
+            assert_eq!(first, later, "{state:?}");
+        }
+    }
+
+    /// Writes a contact sheet of the orb, enlarged, to look at while tuning it:
+    /// `HANDSOFF_ORB_OUT=orb.png cargo test --lib orb_sheet -- --ignored`
+    #[test]
+    #[ignore = "writes an image for a person to look at"]
+    fn orb_sheet() {
+        let out = std::env::var("HANDSOFF_ORB_OUT").expect("HANDSOFF_ORB_OUT");
+        let frames: Vec<(PillState, f32)> = [
+            (PillState::Ready, 0.),
+            (PillState::Listening, 0.),
+            (PillState::Listening, 0.5),
+            (PillState::Listening, 1.),
+            (PillState::Listening, 1.5),
+            (PillState::Running, 0.),
+            (PillState::Running, 0.5),
+            (PillState::Running, 1.),
+            (PillState::Running, 1.5),
+            (PillState::Paused, 0.),
+            (PillState::Terminated, 0.),
+        ]
+        .into();
+        let zoom = 8;
+        let (w, h) = (32, 36);
+        let mut sheet = image::RgbaImage::from_pixel(
+            w * zoom * frames.len() as u32,
+            h * zoom,
+            image::Rgba([20, 21, 24, 255]),
+        );
+        for (i, (state, t)) in frames.into_iter().enumerate() {
+            let (pill, layout) = base(state.clone());
+            let frame = orb_at(&pill, &layout, &state, t);
+            for y in 0..h * zoom {
+                for x in 0..w * zoom {
+                    let c = frame
+                        .pixel(
+                            layout.orb.x as u32 + x / zoom,
+                            layout.orb.y as u32 + y / zoom,
+                        )
+                        .unwrap()
+                        .demultiply();
+                    sheet.put_pixel(
+                        i as u32 * w * zoom + x,
+                        y,
+                        image::Rgba([c.red(), c.green(), c.blue(), 255]),
+                    );
+                }
+            }
+        }
+        sheet.save(out).unwrap();
+    }
+
+    /// The bar in each state, on a plain background, for the README:
+    /// `HANDSOFF_HUD_OUT=docs/hud.png cargo test --lib hud_sheet -- --ignored`
+    #[test]
+    #[ignore = "writes an image for a person to look at"]
+    fn hud_sheet() {
+        let out = std::env::var("HANDSOFF_HUD_OUT").expect("HANDSOFF_HUD_OUT");
+        let review = PillState::Reviewing(ReviewPrompt {
+            review_id: 1,
+            summary: "OK (Delete the file?)".into(),
+            deadline: Instant::now() + std::time::Duration::from_secs(9),
+        });
+        let mut renderer = Renderer::new();
+        let rows: Vec<(PillState, &str, Option<HudPhase>, Option<f32>)> = vec![
+            (PillState::Ready, "", None, None),
+            (
+                PillState::Listening,
+                "open the settings and",
+                None,
+                Some(0.9),
+            ),
+            (
+                PillState::Running,
+                "Open the Settings app",
+                Some(HudPhase::Clicking),
+                Some(0.6),
+            ),
+            (review, "", None, None),
+            (PillState::Paused, "", None, None),
+        ];
+        let scale = 2u32;
+        let mut frames = Vec::new();
+        for (state, command, phase, t) in rows {
+            let mut s = scene(state.clone());
+            s.bounds.width = 1400;
+            let layout = PillLayout::with_options(
+                &s,
+                s.bounds,
+                HudOptions {
+                    top_offset: 0,
+                    scale: Some(scale as f32),
+                },
+            );
+            let pill = renderer.pill(&state, &layout, command, phase).unwrap();
+            let frame = match t {
+                Some(t) => orb_at(&pill, &layout, &state, t),
+                None => pill,
+            };
+            frames.push(frame);
+        }
+        let width = frames.iter().map(|f| f.width()).max().unwrap() + 80;
+        let height: u32 = frames.iter().map(|f| f.height() + 36).sum::<u32>() + 36;
+        let mut sheet = image::RgbaImage::from_fn(width, height, |_, y| {
+            let shade = 226 + (y * 14 / height) as u8;
+            image::Rgba([shade, shade + 3, shade + 8, 255])
+        });
+        let mut top = 36;
+        for frame in &frames {
+            let left = (width - frame.width()) / 2;
+            for y in 0..frame.height() {
+                for x in 0..frame.width() {
+                    let c = frame.pixel(x, y).unwrap();
+                    let a = f32::from(c.alpha()) / 255.;
+                    let back = *sheet.get_pixel(left + x, top + y);
+                    // Premultiplied source over the background.
+                    let mix = |s: u8, b: u8| (f32::from(s) + f32::from(b) * (1. - a)).round() as u8;
+                    sheet.put_pixel(
+                        left + x,
+                        top + y,
+                        image::Rgba([
+                            mix(c.red(), back[0]),
+                            mix(c.green(), back[1]),
+                            mix(c.blue(), back[2]),
+                            255,
+                        ]),
+                    );
+                }
+            }
+            top += frame.height() + 36;
+        }
+        sheet.save(out).unwrap();
+    }
+
+    #[test]
+    fn each_state_has_its_own_colour() {
+        let mean = |state: PillState| {
+            let (pill, layout) = base(state);
+            let px: Vec<_> = orb_pixels(&pill, &layout)
+                .into_iter()
+                .filter(|c| c[3] > 200)
+                .collect();
+            let n = px.len() as u32;
+            [0, 1, 2].map(|i| px.iter().map(|c| u32::from(c[i])).sum::<u32>() / n)
+        };
+        let ready = mean(PillState::Ready);
+        let listening = mean(PillState::Listening);
+        let running = mean(PillState::Running);
+        // Listening is warm (red over blue), working is cool (blue over red).
+        assert!(listening[0] > listening[2] + 25, "{listening:?}");
+        assert!(running[2] > running[0] + 25, "{running:?}");
+        assert!(
+            ready.iter().max().unwrap() - ready.iter().min().unwrap() < 40,
+            "{ready:?}"
+        );
+    }
 }
