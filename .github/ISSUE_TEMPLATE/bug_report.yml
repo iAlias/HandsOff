@@ -51,5 +51,5 @@ body:
     attributes:
       label: Confirmation
       options:
-        - label: I searched existing issues and Discussions, and stripped any API keys, private text, or local paths.
+        - label: I searched existing issues, and stripped any API keys, private text, or local paths.
           required: true

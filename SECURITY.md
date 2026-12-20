@@ -2,26 +2,25 @@
 
 ## Reporting a vulnerability
 
-If you discover a security issue in HandsOff (for example, credential leakage in logs/diagnostics, bypass of the destructive confirmation gate, unintended input injection during paused/terminated states, or overlay spoofing), please report it privately via GitHub Security Advisories on `https://github.com/iAlias/handsoff/security/advisories/new` instead of opening a public issue.
+If you discover a security issue in HandsOff (for example, credential leakage in logs/diagnostics, bypass of the destructive confirmation gate, unintended input injection during paused/terminated states, or overlay spoofing), report it privately with **Report a vulnerability** under [Security → Advisories](https://github.com/iAlias/HandsOff/security/advisories). If that button is not there, open an issue that only asks for a private contact, without any detail of the problem.
 
 ## Security model and boundaries
 
 HandsOff is a desktop automation tool that observes the screen and injects mouse/keyboard input under user supervision:
 - **Credentials**: API keys are loaded strictly from process environment variables or `~/.config/handsoff/env` and are redacted from debug output, logs, and diagnostics. Never place literal secrets in TOML config files.
 - **Physical takeover & emergency stop**: Physical mouse movement over the deadband or keystrokes outside HandsOff immediately transition a running session to `Paused` and release held synthetic inputs. Pressing `Escape` twice or clicking `Stop` locks the session (`Terminated`).
-- **Destructive action gate**: Potentially destructive intents or labels freeze execution in `Reviewing`, release held inputs, and require an explicit desktop click on `Confirm` before the deadline. Timeouts always discard the proposal cleanly.
+- **Destructive action gate**: Potentially destructive intents or labels freeze execution in `Reviewing`, release held inputs, and require an explicit desktop click on `Confirm` before the deadline. Timeouts always discard the proposal cleanly. On Windows the gate also judges what an input would reach: the control under a clicked point, the focused control for Enter and Space, the control a name or number resolves to, and, for an "OK"-like button, the text of its window.
+- **What the gate is not**: it matches words (English and Italian, a few Chinese phrases in instant commands). It does not understand an unlabeled icon, a question worded without those words, or a target only a vision model can find. It is a floor, not a guarantee: supervise the session.
 - **No remote confirmation**: MCP tools and remote model responses cannot confirm, bypass, or clear a `Reviewing` gate.
 
-## Code signing policy
+## Release integrity
 
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/) (for Windows release binaries built via GitHub Actions).
+Release binaries are **not Authenticode-signed yet**, so Windows SmartScreen and Smart App Control treat them as unknown. What a release does carry:
 
-### Roles and responsibilities
+- a [Sigstore](https://www.sigstore.dev/) build provenance attestation, signed keylessly by the release workflow, and an SPDX SBOM attestation. Verify a download with `gh attestation verify <file> --repo iAlias/HandsOff`;
+- `SHA256SUMS` for every archive.
 
-- **Committers and Reviewers**: `@iAlias` (all external pull requests are reviewed before merge).
-- **Approvers**: `@iAlias` (every release signing request requires manual approval).
-
-All signing and source repository accounts require multi-factor authentication (MFA). Only release artifacts built directly from public source in this repository via GitHub Actions (`.github/workflows/release.yml`) are submitted for signing.
+Dependencies are checked on every pull request with `cargo deny` (advisories, licences, sources). Release steps are in [docs/RELEASING.md](docs/RELEASING.md). Only artifacts built by `.github/workflows/release.yml` from public source are published.
 
 ### Privacy policy
 
