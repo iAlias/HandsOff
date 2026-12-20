@@ -4630,6 +4630,20 @@ async fn an_ok_button_under_a_destructive_question_is_held_however_it_is_aimed()
 }
 
 #[tokio::test]
+async fn a_question_that_only_says_it_is_final_holds_the_ok_button() {
+    for question in [
+        "L'operazione non può essere annullata.",
+        "La cartella sarà rimossa definitivamente",
+        "This action can’t be undone",
+        "The change is irreversible",
+    ] {
+        let (io, control) = showing(dialog(question)).await;
+        review(&control, named("OK")).await;
+        assert!(io.applied.lock().unwrap().is_empty(), "{question}");
+    }
+}
+
+#[tokio::test]
 async fn an_ok_button_under_a_harmless_question_runs_at_once() {
     let (io, control) = showing(dialog("Salvare le modifiche?")).await;
     ran(&io, &control, click(on_screen(50, 220))).await;

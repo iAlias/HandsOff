@@ -182,6 +182,23 @@ pub(super) fn affirmative(label: &str) -> bool {
     )
 }
 
+/// A question that names no destructive verb but says there is no way back.
+/// Only read around an "OK": as a label these words would press nothing.
+fn irreversible(line: &str) -> bool {
+    let line = line.to_lowercase().replace('’', "'");
+    [
+        "irreversibl",
+        "irreversibil",
+        "permanently",
+        "definitivamente",
+        "can't be undone",
+        "cannot be undone",
+        "non può essere annullat",
+    ]
+    .iter()
+    .any(|phrase| line.contains(phrase))
+}
+
 /// Whether a chord presses the focused control: `true` for Enter, `false` for Space.
 pub(super) fn activates(chord: &[String]) -> Option<bool> {
     let [key] = chord else {
@@ -207,7 +224,9 @@ pub(super) fn held(name: &str, role: Role, enter: bool, window: &str) -> Option<
     if !affirmative(name) {
         return None;
     }
-    let question = window.lines().find(|line| destructive(line))?;
+    let question = window
+        .lines()
+        .find(|line| destructive(line) || irreversible(line))?;
     let question: String = question.chars().take(80).collect();
     Some(format!("{name} ({question})"))
 }
