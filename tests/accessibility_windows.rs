@@ -22,6 +22,13 @@ use windows::{
     },
     core::w,
 };
+use windows_sys::Win32::{
+    Foundation::RECT,
+    UI::{
+        HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
+        WindowsAndMessaging::GetWindowRect,
+    },
+};
 
 #[test]
 fn finds_a_real_window_by_its_accessible_name() {
@@ -65,9 +72,34 @@ fn finds_a_real_window_by_its_accessible_name() {
         }
         thread::sleep(Duration::from_millis(10));
     };
+    // Clicks land on these coordinates, so they must be physical pixels even
+    // on a scaled display, as the screen capture and mouse input are.
+    let physical = unsafe {
+        let previous = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        let mut rect = RECT::default();
+        assert_ne!(GetWindowRect(hwnd.0 as _, &mut rect), 0);
+        SetThreadDpiAwarenessContext(previous);
+        rect
+    };
     unsafe {
         let _ = DestroyWindow(hwnd);
     }
+    let probe = elements
+        .iter()
+        .find(|e| e.name == "HandsOff Probe")
+        .expect("probe window");
+    let center = (
+        probe.bounds.x + probe.bounds.width as i32 / 2,
+        probe.bounds.y + probe.bounds.height as i32 / 2,
+    );
+    let expected = (
+        (physical.left + physical.right) / 2,
+        (physical.top + physical.bottom) / 2,
+    );
+    assert!(
+        (center.0 - expected.0).abs() <= 30 && (center.1 - expected.1).abs() <= 30,
+        "UI Automation says {center:?}, the window is at {expected:?}"
+    );
     assert!(
         elements.iter().any(|e| e.name == "HandsOff Probe"),
         "probe window missing from {elements:?}"

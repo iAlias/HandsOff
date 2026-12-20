@@ -105,6 +105,33 @@ pub(super) fn destructive(label: &str) -> bool {
                     | "permission"
                     | "approve"
                     | "allow"
+                    // Italian interfaces.
+                    | "elimina"
+                    | "eliminare"
+                    | "cancella"
+                    | "cancellare"
+                    | "rimuovi"
+                    | "rimuovere"
+                    | "cestino"
+                    | "cestina"
+                    | "svuota"
+                    | "invia"
+                    | "inviare"
+                    | "paga"
+                    | "pagare"
+                    | "acquista"
+                    | "acquistare"
+                    | "compra"
+                    | "comprare"
+                    | "pubblica"
+                    | "pubblicare"
+                    | "approva"
+                    | "consenti"
+                    | "autorizza"
+                    | "concedi"
+                    | "revoca"
+                    | "autorizzazioni"
+                    | "permessi"
             )
         })
 }
@@ -255,6 +282,29 @@ mod tests {
                 boundary.blocks(&click(x, 0.5, MouseButton::Left, 1)),
                 step == 3
             );
+        }
+    }
+
+    #[test]
+    fn italian_destructive_labels_are_held_like_english_ones() {
+        for label in [
+            "Elimina",
+            "Cancella tutto",
+            "Rimuovi account",
+            "Sposta nel cestino",
+            "Svuota",
+            "Invia",
+            "Paga ora",
+            "Acquista",
+            "Compra",
+            "Pubblica",
+            "Approva",
+            "Consenti",
+        ] {
+            assert!(destructive(label), "{label}");
+        }
+        for label in ["Salva", "Annulla", "Apri", "Impostazioni", "Pagina 2"] {
+            assert!(!destructive(label), "{label}");
         }
     }
 

@@ -14,7 +14,7 @@ HandsOff is a fork of [DeskDive](https://github.com/lymvista/DeskDive). It adds 
 
 **Click by name on Windows (UI Automation).** When the model asks to click "Save" or "Search field", HandsOff reads the foreground window's UI Automation tree and clicks the real control. It doesn't estimate coordinates from a downscaled screenshot. It is more precise and it costs no extra model call. When no control matches, it falls back to the vision grounder if you configured one. If you didn't, it says the control wasn't found. It never guesses.
 
-- On by default for interactive sessions on Windows (`motor = "accessible"`).
+- On by default for interactive and MCP sessions on Windows (`motor = "accessible"`).
 - One cached tree walk per lookup, capped at 6,000 elements and 1.5 s.
 - Password fields are never read. Only names, roles, positions and enabled state are collected.
 - Matching is tested on every OS. An end-to-end test drives a real Win32 window on Windows CI.
