@@ -330,3 +330,47 @@ async fn invalid_capture_constraints_never_default_to_an_unscoped_screenshot() {
     }
     assert!(!io.trace.lock().unwrap().contains(&"observe"));
 }
+
+#[tokio::test]
+async fn observe_numbers_the_controls_and_act_accepts_the_number() {
+    use handsoff::desktop::{
+        Rect,
+        accessibility::{Element, Role},
+    };
+
+    let io = Arc::new(Harness::default());
+    let named = |name: &str, role, x| Element {
+        name: name.into(),
+        role,
+        bounds: Rect {
+            x,
+            y: 20,
+            width: 101,
+            height: 41,
+        },
+        enabled: true,
+    };
+    *io.controls.lock().unwrap() = vec![
+        named("Salva", Role::Button, 0),
+        named("Just text", Role::Text, 200),
+        named("Elimina", Role::Button, 400),
+    ];
+    let control = io.start().await;
+    let replies = exchange(&control, &[call(1, "desktop_observe", json!({}))]).await;
+    let meta: Value =
+        serde_json::from_str(replies[0]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        meta["controls"],
+        json!([
+            "#1 button “Salva” (0.11,0.06)",
+            "#2 button “Elimina” (0.74,0.06)"
+        ])
+    );
+    let click = |query: &str| json!({"action":{"click":{"target":{"query":query},"button":"left","count":1}}});
+    let replies = exchange(&control, &[call(2, "desktop_act", click("#2"))]).await;
+    assert_eq!(
+        replies[0]["result"]["structuredContent"]["status"],
+        "reviewing"
+    );
+    assert!(io.applied.lock().unwrap().is_empty());
+}

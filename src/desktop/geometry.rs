@@ -35,6 +35,15 @@ impl Rect {
     }
 }
 
+impl Rect {
+    pub fn center(self) -> (i32, i32) {
+        (
+            self.x.saturating_add_unsigned(self.width / 2),
+            self.y.saturating_add_unsigned(self.height / 2),
+        )
+    }
+}
+
 impl NormPoint {
     /// Map to integer pixel centers on the original capture, endpoints inclusive.
     pub fn to_pixel(self, bounds: Rect) -> Result<(i32, i32), DesktopError> {

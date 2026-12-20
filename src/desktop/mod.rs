@@ -11,6 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 pub mod accessibility;
 mod driver;
+mod dry;
 pub mod fake;
 mod geometry;
 #[cfg(all(target_os = "linux", feature = "wayland"))]
@@ -25,6 +26,7 @@ pub(crate) mod win32;
 pub mod x11;
 
 use driver::{DesktopCore, Driver};
+pub use dry::DryRun;
 pub use fake::FakeDesktop;
 pub use geometry::{CoordinateMapper, LogicalPoint};
 #[cfg(target_os = "macos")]
@@ -113,6 +115,22 @@ pub trait DesktopBackend: Send + Sync {
     /// Name of the capture helper, when one is used, for diagnostics.
     fn capture_backend(&self) -> Option<&'static str> {
         None
+    }
+    /// Named elements of the foreground window. Empty where unsupported.
+    fn controls(&self) -> BoxFuture<'_, Vec<accessibility::Element>> {
+        Box::pin(async { Vec::new() })
+    }
+    /// Elements to match `query` against. May be only those with that exact name.
+    fn find(&self, _query: &str) -> BoxFuture<'_, Vec<accessibility::Element>> {
+        self.controls()
+    }
+    /// The control under a screen pixel, or the focused one for `None`.
+    fn control(&self, _at: Option<(i32, i32)>) -> BoxFuture<'_, Option<accessibility::Element>> {
+        Box::pin(async { None })
+    }
+    /// Whether inputs are only reported, never sent.
+    fn dry_run(&self) -> bool {
+        false
     }
 }
 

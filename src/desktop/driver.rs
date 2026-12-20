@@ -28,6 +28,10 @@ pub(super) trait Driver: Clone + Send + Sync + 'static {
     fn type_text(&self, text: &str) -> impl Future<Output = Result<(), DesktopError>> + Send;
     fn input_events(&self) -> BoxStream<'static, Result<InputEvent, DesktopError>>;
     fn caps(&self) -> Capabilities;
+    /// Whether this driver shows the real screen the accessibility tree describes.
+    fn accessible(&self) -> bool {
+        false
+    }
     fn capture_backend(&self) -> Option<&'static str> {
         None
     }
@@ -437,5 +441,26 @@ impl<D: Driver> DesktopBackend for D {
 
     fn capture_backend(&self) -> Option<&'static str> {
         Driver::capture_backend(self)
+    }
+
+    fn controls(&self) -> BoxFuture<'_, Vec<accessibility::Element>> {
+        if !self.accessible() {
+            return Box::pin(async { Vec::new() });
+        }
+        Box::pin(accessibility::foreground())
+    }
+
+    fn find(&self, query: &str) -> BoxFuture<'_, Vec<accessibility::Element>> {
+        if !self.accessible() {
+            return Box::pin(async { Vec::new() });
+        }
+        Box::pin(accessibility::candidates(query.to_owned()))
+    }
+
+    fn control(&self, at: Option<(i32, i32)>) -> BoxFuture<'_, Option<accessibility::Element>> {
+        if !self.accessible() {
+            return Box::pin(async { None });
+        }
+        Box::pin(accessibility::element(at))
     }
 }

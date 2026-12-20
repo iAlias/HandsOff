@@ -137,6 +137,10 @@ fn probe_exclusion() -> bool {
 }
 
 impl Driver for Win32Desktop {
+    fn accessible(&self) -> bool {
+        true
+    }
+
     fn core(&self) -> &DesktopCore {
         &self.core
     }

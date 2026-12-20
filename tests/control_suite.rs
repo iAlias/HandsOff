@@ -11,8 +11,9 @@ use handsoff::{
     audio::{AudioBackend, AudioError, Pcm},
     control::*,
     desktop::{
-        Capabilities, CaptureRequest, DesktopBackend, DesktopError, InputEvent, InputKind,
-        InputSource, MouseButton, NormPoint, Observation, PointerState, Primitive, Receipt,
+        Capabilities, CaptureRequest, DesktopBackend, DesktopError, DryRun, InputEvent, InputKind,
+        InputSource, MouseButton, NormPoint, Observation, PointerState, Primitive, Receipt, Rect,
+        accessibility::{Element, Role},
     },
     models::{
         BrainEvent, BrainInput, Ctx, Input, ModelBundle, ModelCapabilities, ModelError, MotorEvent,
@@ -4508,4 +4509,212 @@ async fn windows_browser_classes_require_a_browser_title_for_local_shortcuts() {
             );
         }
     }
+}
+
+fn element(name: &str, role: Role, x: i32, y: i32) -> Element {
+    Element {
+        name: name.into(),
+        role,
+        bounds: Rect {
+            x,
+            y,
+            width: 101,
+            height: 41,
+        },
+        enabled: true,
+    }
+}
+
+/// "Salva" and "Elimina" side by side on the harness screen (x -20, y 10, 640x480).
+fn buttons() -> Vec<Element> {
+    vec![
+        element("Salva", Role::Button, 0, 20),
+        element("Elimina", Role::Button, 200, 20),
+    ]
+}
+
+fn click(target: Target) -> Update {
+    Update::Ready(Action::Click {
+        target,
+        button: MouseButton::Left,
+        count: 1,
+    })
+}
+
+fn named(query: &str) -> Update {
+    click(Target::Query(query.into()))
+}
+
+/// A screen point, as the fraction the wire protocol uses.
+fn on_screen(x: i32, y: i32) -> Target {
+    Target::Point(NormPoint {
+        x: f64::from(x + 20) / 639.,
+        y: f64::from(y - 10) / 479.,
+    })
+}
+
+fn press(key: &str) -> Update {
+    Update::Ready(Action::Key {
+        chord: vec![key.into()],
+    })
+}
+
+async fn showing(elements: Vec<Element>) -> (Arc<Harness>, ControlHandle) {
+    let io = Arc::new(Harness::default());
+    *io.controls.lock().unwrap() = elements;
+    let control = io.start().await;
+    control.observe(CaptureRequest::default()).await.unwrap();
+    (io, control)
+}
+
+/// An "OK" button under `question`.
+fn dialog(question: &str) -> Vec<Element> {
+    vec![
+        element("Conferma", Role::Window, 0, 0),
+        element(question, Role::Text, 0, 100),
+        element("OK", Role::Button, 0, 200),
+    ]
+}
+
+async fn ran(io: &Harness, control: &ControlHandle, update: Update) {
+    submit(control, update).await.unwrap();
+    assert_eq!(control.status().await.unwrap().review_id, None);
+    assert!(!io.goals.lock().unwrap().is_empty() || !io.applied.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn clicking_a_destructive_control_by_point_is_held_for_review() {
+    let (io, control) = showing(buttons()).await;
+    review(&control, click(on_screen(250, 40))).await;
+    assert!(io.applied.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn clicking_a_harmless_control_by_point_runs_at_once() {
+    let (io, control) = showing(buttons()).await;
+    ran(&io, &control, click(on_screen(50, 40))).await;
+}
+
+#[tokio::test]
+async fn enter_and_space_on_a_focused_destructive_control_are_held() {
+    for key in ["Enter", "Space"] {
+        let (io, control) = showing(buttons()).await;
+        *io.focused.lock().unwrap() = Some(buttons().remove(1));
+        review(&control, press(key)).await;
+        assert!(io.applied.lock().unwrap().is_empty(), "{key}");
+    }
+}
+
+#[tokio::test]
+async fn a_space_typed_into_a_field_is_not_held() {
+    let (io, control) = showing(buttons()).await;
+    *io.focused.lock().unwrap() = Some(element("Send a message", Role::Field, 0, 20));
+    ran(&io, &control, press("Space")).await;
+}
+
+#[tokio::test]
+async fn a_long_row_that_mentions_sending_is_not_a_send_button() {
+    let row = "Anna, please send me the slides from yesterday when you can";
+    let (io, control) = showing(vec![element(row, Role::Item, 0, 20)]).await;
+    ran(&io, &control, click(on_screen(50, 40))).await;
+}
+
+#[tokio::test]
+async fn an_ok_button_under_a_destructive_question_is_held_however_it_is_aimed() {
+    for update in [click(on_screen(50, 220)), named("OK"), press("Enter")] {
+        let (io, control) = showing(dialog("Eliminare il file?")).await;
+        *io.focused.lock().unwrap() = Some(element("OK", Role::Button, 0, 200));
+        review(&control, update.clone()).await;
+        assert!(io.applied.lock().unwrap().is_empty(), "{update:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_ok_button_under_a_harmless_question_runs_at_once() {
+    let (io, control) = showing(dialog("Salvare le modifiche?")).await;
+    ran(&io, &control, click(on_screen(50, 220))).await;
+}
+
+#[tokio::test]
+async fn a_harmless_query_that_reaches_a_destructive_control_is_held() {
+    let (io, control) = showing(vec![element("Elimina file", Role::Button, 0, 20)]).await;
+    review(&control, named("file")).await;
+    assert!(io.applied.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_name_shared_by_two_controls_asks_which_one() {
+    let (io, control) = showing(vec![
+        element("Cerca", Role::Field, 0, 20),
+        element("Cerca", Role::Button, 200, 20),
+    ])
+    .await;
+    let result = submit(&control, named("Cerca")).await.unwrap();
+    let ResultMsg::Failed(reason) = &result else {
+        panic!("{result:?}");
+    };
+    assert!(
+        reason.contains("#1 field") && reason.contains("#2 button"),
+        "{reason}"
+    );
+    assert!(io.goals.lock().unwrap().is_empty() && io.applied.lock().unwrap().is_empty());
+    // The numbers it gave work, and so does saying which kind.
+    ran(&io, &control, named("#2")).await;
+    ran(&io, &control, named("Cerca field")).await;
+}
+
+#[tokio::test]
+async fn a_numbered_control_is_clicked_at_its_center() {
+    let (io, control) = showing(buttons()).await;
+    assert_eq!(control.controls().await.unwrap(), buttons());
+    ran(&io, &control, named("#1")).await;
+    let applied = io.applied.lock().unwrap();
+    let [(_, Primitive::Click { point, .. })] = applied.as_slice() else {
+        panic!("{applied:?}");
+    };
+    let screen = Rect {
+        x: -20,
+        y: 10,
+        width: 640,
+        height: 480,
+    };
+    assert_eq!(point.to_pixel(screen).unwrap(), (50, 40));
+}
+
+#[tokio::test]
+async fn a_numbered_destructive_control_is_held_for_review() {
+    let (io, control) = showing(buttons()).await;
+    control.controls().await.unwrap();
+    review(&control, named("#2")).await;
+    assert!(io.applied.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_number_whose_control_moved_or_never_existed_is_refused() {
+    let (io, control) = showing(buttons()).await;
+    control.controls().await.unwrap();
+    io.controls.lock().unwrap()[0].bounds.x += 300;
+    for query in ["#1", "#9", "#0"] {
+        let result = submit(&control, named(query)).await.unwrap();
+        assert!(
+            matches!(result, ResultMsg::Failed(_)),
+            "{query}: {result:?}"
+        );
+    }
+    assert!(io.applied.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_dry_run_sends_no_input_and_launches_nothing() {
+    let io = Arc::new(Harness::default());
+    let control = io.start_on(Arc::new(DryRun::new(io.clone()))).await;
+    for update in [
+        click(on_screen(50, 40)),
+        // Without the dry run this fails: no such application exists.
+        semantic("launch_app", "handsoff-test-no-such-application"),
+    ] {
+        let result = submit(&control, update).await.unwrap();
+        assert!(matches!(result, ResultMsg::Executed { .. }), "{result:?}");
+    }
+    assert!(io.applied.lock().unwrap().is_empty());
 }

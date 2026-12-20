@@ -20,7 +20,7 @@ mod work;
 use crate::audio::{AudioBackend, AudioError};
 use crate::desktop::{
     CaptureRequest, DesktopBackend, DesktopError, MouseButton, NormPoint, Observation, Receipt,
-    Rect,
+    Rect, accessibility::Element,
 };
 use crate::models::{ModelBundle, ModelError, Target, Verdict};
 use crate::overlay::{Overlay, OverlayError, OverlayShape};
@@ -249,6 +249,7 @@ enum Control {
 enum Request {
     Observe(CaptureRequest, Reply<Observation>),
     Submit(Instant, Envelope, Update, Reply<ResultMsg>),
+    Controls(Reply<Vec<Element>>),
 }
 
 /// Clones address the same owner. Only start_control creates a session.
@@ -306,6 +307,11 @@ impl ControlHandle {
 
     pub async fn observe(&self, request: CaptureRequest) -> Result<Observation, ControlError> {
         ask(&self.requests, |tx| Request::Observe(request, tx)).await
+    }
+
+    /// The foreground window's controls. A later query "#3" means the third.
+    pub async fn controls(&self) -> Result<Vec<Element>, ControlError> {
+        ask(&self.requests, Request::Controls).await
     }
 
     pub async fn command(&self, text: String) -> Result<(), ControlError> {

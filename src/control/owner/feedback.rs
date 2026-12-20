@@ -304,6 +304,23 @@ impl DesktopBackend for ActionFeedback {
     fn capture_backend(&self) -> Option<&'static str> {
         self.desktop.capture_backend()
     }
+
+    fn controls(&self) -> BoxFuture<'_, Vec<Element>> {
+        self.desktop.controls()
+    }
+
+    fn find(&self, query: &str) -> BoxFuture<'_, Vec<Element>> {
+        let query = query.to_owned();
+        Box::pin(async move { self.desktop.find(&query).await })
+    }
+
+    fn control(&self, at: Option<(i32, i32)>) -> BoxFuture<'_, Option<Element>> {
+        self.desktop.control(at)
+    }
+
+    fn dry_run(&self) -> bool {
+        self.desktop.dry_run()
+    }
 }
 
 // Never echo a run of printable keys, even if it was submitted as a chord.

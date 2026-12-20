@@ -13,7 +13,10 @@ use crate::{
         self, Action, ControlError, ControlHandle, ControlStatus, Envelope, ResultMsg,
         SessionState, Update,
     },
-    desktop::{CaptureRequest, Observation},
+    desktop::{
+        CaptureRequest, Observation,
+        accessibility::{self, Element},
+    },
     overlay::OverlayShape,
     ui_copy::ERR_MCP_BLOCKED,
 };
@@ -162,12 +165,13 @@ async fn dispatch(control: &ControlHandle, method: &str, params: Value) -> Resul
 fn tools() -> Value {
     let number = json!({"type":"integer","minimum":0});
     let text = json!({"type":"string"});
+    let query = json!({"type":"string","description":"A control's visible name, or its number such as \"#3\" from the controls list of the last desktop_observe."});
     let point = json!({
         "type":"object","required":["x","y"],
         "properties":{"x":{"type":"number","minimum":0,"maximum":1},"y":{"type":"number","minimum":0,"maximum":1}}
     });
     let target = json!({"type":"object","minProperties":1,"maxProperties":1,"additionalProperties":false,
-        "properties":{"point":point,"query":text}});
+        "properties":{"point":point,"query":query}});
     let rect = json!({"type":"object","required":["x","y","width","height"],
         "properties":{"x":{"type":"integer"},"y":{"type":"integer"},"width":number,"height":number}});
     let envelope = json!({
@@ -213,7 +217,7 @@ fn tools() -> Value {
             "properties":{"intent":{"type":"string","description":"Use open_url, launch_app, focus_window or clipboard_paste for native operations."},"target":text,"expected_effect":text}}}});
     let empty = json!({"type":"object","properties":{},"additionalProperties":false});
     json!([
-        {"name":"desktop_observe","description":"Capture a PNG and source display geometry without the HUD.","inputSchema":{
+        {"name":"desktop_observe","description":"Capture a PNG and source display geometry without the HUD. On Windows also returns a numbered list of the foreground window's controls.","inputSchema":{
             "type":"object","additionalProperties":false,"properties":{"monitor_id":{"type":"string","minLength":1},"max_size":{"type":"array","items":{"type":"integer","minimum":1},"minItems":2,"maxItems":2}}}},
         {"name":"desktop_act","description":"Submit one action or semantic update (provide either action or update, not both). Pass the observed envelope to fence stale actions. Destructive actions require local confirmation.","inputSchema":{
             "type":"object","properties":{"envelope":envelope,"action":action,"update":update},"additionalProperties":false}},
@@ -337,7 +341,8 @@ async fn call(control: &ControlHandle, request: Value) -> Result<Value, Value> {
         "desktop_observe" => {
             let capture = capture_params(args)?;
             let observation = control.observe(capture).await.map_err(control_error)?;
-            return screenshot(envelope(&status), observation).await;
+            let controls = control.controls().await.unwrap_or_default();
+            return screenshot(envelope(&status), observation, &controls).await;
         }
         "desktop_act" => {
             let act: Act = params(args)?;
@@ -406,7 +411,11 @@ async fn call(control: &ControlHandle, request: Value) -> Result<Value, Value> {
     Ok(tool_result(data, false))
 }
 
-async fn screenshot(mut header: Envelope, observation: Observation) -> Result<Value, Value> {
+async fn screenshot(
+    mut header: Envelope,
+    observation: Observation,
+    controls: &[Element],
+) -> Result<Value, Value> {
     let frame = observation.frame;
     let (width, height) = frame.dimensions();
     let data = tokio::task::spawn_blocking(move || {
@@ -420,7 +429,7 @@ async fn screenshot(mut header: Envelope, observation: Observation) -> Result<Va
     header.observation_id = Some(observation.observation_id);
     // Omit structuredContent on image-bearing responses: clients such as Codex
     // CLI serialize structuredContent alone and drop the sibling image block.
-    let meta = json!({
+    let mut meta = json!({
         "observation_id": observation.observation_id,
         "envelope": header,
         "bounds": observation.bounds,
@@ -430,6 +439,14 @@ async fn screenshot(mut header: Envelope, observation: Observation) -> Result<Va
         "width": width,
         "height": height,
     });
+    if !controls.is_empty() {
+        let listed: Vec<String> = controls
+            .iter()
+            .zip(1..)
+            .map(|(e, n)| accessibility::describe(Some(n), e, observation.bounds))
+            .collect();
+        meta["controls"] = json!(listed);
+    }
     Ok(json!({
         "content": [
             {"type": "text", "text": meta.to_string()},

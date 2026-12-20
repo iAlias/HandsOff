@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 use handsoff::{
     audio, bench,
     control::{self, ControlHandle},
-    desktop::{self, DesktopBackend},
+    desktop::{self, DesktopBackend, DryRun},
     mcp,
     models::{
         ModelBundle,
@@ -47,6 +47,11 @@ struct Cli {
     /// Override automatic HUD scaling (0.5 to 3.0).
     #[arg(long, global = true, value_name = "FACTOR", value_parser = hud_scale)]
     hud_scale: Option<f32>,
+
+    /// Show what would be clicked and typed, on the HUD and stderr, and send
+    /// nothing. Applications and links are not opened either.
+    #[arg(long, global = true)]
+    dry_run: bool,
 
     /// Display server to use. Normally detected automatically.
     #[cfg(target_os = "linux")]
@@ -398,6 +403,12 @@ async fn execute(cli: Cli) -> Result<(), Error> {
     let desktop = linux_desktop(&cli.command)?;
     #[cfg(not(target_os = "linux"))]
     let desktop = desktop::platform_desktop()?;
+    let desktop: Arc<dyn DesktopBackend> = if cli.dry_run {
+        eprintln!("Dry run: nothing will be clicked, typed or opened.");
+        Arc::new(DryRun::new(desktop))
+    } else {
+        desktop
+    };
     let hud = cli.hud_options();
     match cli.command {
         Command::Run {
