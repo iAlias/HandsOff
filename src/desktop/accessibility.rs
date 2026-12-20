@@ -892,7 +892,10 @@ mod properties {
             Just(Role::Window)
         ];
         // A few shared words, so ties and partial matches actually happen.
-        let name = prop_oneof!["(save|file|all|x){0,4}( (save|file|all)){0,3}", "\\PC{0,20}"];
+        let name = prop_oneof![
+            "(save|file|all|x){0,4}( (save|file|all)){0,3}",
+            "\\PC{0,20}"
+        ];
         (name, role, any_rect(), any::<bool>()).prop_map(|(name, role, bounds, enabled)| Element {
             name,
             role,

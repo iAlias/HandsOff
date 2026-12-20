@@ -13,10 +13,12 @@ use super::*;
 const MARKER: usize = 0x4444_5645;
 
 pub(crate) fn is_own_input() -> bool {
+    // SAFETY: reads the calling thread's message state and takes no arguments.
     unsafe { GetMessageExtraInfo() as usize == MARKER }
 }
 
 fn send(inputs: &[INPUT]) -> Result<(), DesktopError> {
+    // SAFETY: `inputs` is a valid slice and the size argument is that of INPUT.
     let sent = unsafe {
         SendInput(
             inputs.len() as u32,
@@ -29,6 +31,7 @@ fn send(inputs: &[INPUT]) -> Result<(), DesktopError> {
         // The only batches are Unicode down/up pairs. Release a partial pair
         // here, since the outer driver cannot track individual UTF-16 units.
         if sent % 2 == 1 {
+            // SAFETY: `inputs[sent]` exists, since `sent` is less than the length.
             unsafe { SendInput(1, &inputs[sent], size_of::<INPUT>() as i32) };
         }
         let operation = format!("SendInput ({sent}/{})", inputs.len());
@@ -137,6 +140,7 @@ fn virtual_key(key: &str) -> Option<u16> {
             if byte.is_ascii_alphanumeric() {
                 u16::from(byte.to_ascii_uppercase())
             } else {
+                // SAFETY: takes a character by value.
                 let code = unsafe { VkKeyScanW(u16::from(byte)) };
                 if code == -1 {
                     return None;
@@ -179,6 +183,7 @@ fn is_extended_key(vk: u16, scan_code: u32) -> bool {
 
 pub(super) fn key(key: &str, pressed: bool) -> Result<(), DesktopError> {
     let vk = virtual_key(key).ok_or_else(|| DesktopError::InvalidInput(key.to_owned()))?;
+    // SAFETY: takes a key code by value.
     let code = unsafe { MapVirtualKeyW(vk.into(), MAPVK_VK_TO_VSC_EX) };
     let mut flags = if pressed { 0 } else { KEYEVENTF_KEYUP };
     if is_extended_key(vk, code) {
@@ -254,6 +259,7 @@ impl Watch {
                     _ => return,
                 };
                 let on_overlay =
+                    // SAFETY: a window handle (or null) from Windows, and a static property name.
                     unsafe { !GetPropW(WindowFromPoint(event.pt), PILL_PROPERTY).is_null() };
                 InputKind::Button {
                     button,
@@ -289,10 +295,12 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
     if code == HC_ACTION as i32 {
         WATCH.with(|watch| {
             if let Some(watch) = watch.get() {
+                // SAFETY: with HC_ACTION a WH_MOUSE_LL hook receives a pointer to a MSLLHOOKSTRUCT valid during the callback.
                 watch.on_mouse(wp as u32, unsafe { &*(lp as *const MSLLHOOKSTRUCT) });
             }
         });
     }
+    // SAFETY: passes on the arguments this hook received.
     unsafe { CallNextHookEx(null_mut(), code, wp, lp) }
 }
 
@@ -300,10 +308,12 @@ unsafe extern "system" fn key_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
     if code == HC_ACTION as i32 {
         WATCH.with(|watch| {
             if let Some(watch) = watch.get() {
+                // SAFETY: with HC_ACTION a WH_KEYBOARD_LL hook receives a pointer to a KBDLLHOOKSTRUCT valid during the callback.
                 watch.on_key(unsafe { &*(lp as *const KBDLLHOOKSTRUCT) });
             }
         });
     }
+    // SAFETY: passes on the arguments this hook received.
     unsafe { CallNextHookEx(null_mut(), code, wp, lp) }
 }
 
@@ -312,12 +322,14 @@ pub(super) struct Hooks([HHOOK; 2]);
 impl Hooks {
     pub(super) fn install() -> io::Result<Self> {
         let mut hooks = Self([null_mut(); 2]);
+        // SAFETY: null asks for the handle of the running executable.
         let module = unsafe { GetModuleHandleW(null()) };
         let callbacks: [(WINDOWS_HOOK_ID, HOOKPROC); 2] = [
             (WH_MOUSE_LL, Some(mouse_hook)),
             (WH_KEYBOARD_LL, Some(key_hook)),
         ];
         for (handle, (id, callback)) in hooks.0.iter_mut().zip(callbacks) {
+            // SAFETY: the callback is a static function with the signature this hook id expects, and Drop removes it.
             *handle = unsafe { SetWindowsHookExW(id, callback, module, 0) };
             if handle.is_null() {
                 return Err(io::Error::last_os_error());
@@ -331,6 +343,7 @@ impl Drop for Hooks {
     fn drop(&mut self) {
         for handle in self.0 {
             if !handle.is_null() {
+                // SAFETY: a hook this value installed and has not yet removed.
                 unsafe { UnhookWindowsHookEx(handle) };
             }
         }
@@ -343,6 +356,7 @@ fn watch(
 ) -> io::Result<()> {
     let _pixels = PhysicalPixels::enter()?;
     let mut cursor = POINT::default();
+    // SAFETY: `cursor` is a live POINT.
     if unsafe { GetPhysicalCursorPos(&mut cursor) } == 0 {
         return Err(io::Error::last_os_error());
     }
@@ -359,6 +373,7 @@ fn watch(
     while tx.receiver_count() != 0 {
         // Low-level events wake the thread immediately. The timeout only
         // bounds teardown after the stream has been dropped.
+        // SAFETY: `msg` is live and the handle array is empty; messages are pumped on the thread that owns the hooks.
         unsafe {
             if MsgWaitForMultipleObjectsEx(0, null(), 50, QS_ALLINPUT, MWMO_INPUTAVAILABLE)
                 == WAIT_FAILED
@@ -449,6 +464,7 @@ mod tests {
                     .zip([KEYEVENTF_UNICODE, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP])
                 {
                     assert_eq!(input.r#type, INPUT_KEYBOARD);
+                    // SAFETY: `unicode_pairs` built a keyboard input, so `ki` is the field that was written.
                     let event = unsafe { input.Anonymous.ki };
                     assert_eq!(
                         (event.wVk, event.wScan, event.dwFlags, event.dwExtraInfo),

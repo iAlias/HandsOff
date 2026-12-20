@@ -17,6 +17,7 @@ pub(crate) struct PhysicalPixels(DPI_AWARENESS_CONTEXT);
 impl PhysicalPixels {
     pub(crate) fn enter() -> io::Result<Self> {
         let previous =
+            // SAFETY: changes only this thread's DPI context and returns the previous one, restored on drop.
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         if previous.is_null() {
             return Err(io::Error::last_os_error());
@@ -27,12 +28,14 @@ impl PhysicalPixels {
 
 impl Drop for PhysicalPixels {
     fn drop(&mut self) {
+        // SAFETY: restores the context `enter` replaced, on the same thread: the guard is not Send.
         unsafe { SetThreadDpiAwarenessContext(self.0) };
     }
 }
 
 pub(crate) fn workspace() -> io::Result<Rect> {
     let _pixels = PhysicalPixels::enter()?;
+    // SAFETY: GetSystemMetrics takes an index and no pointers.
     unsafe {
         let width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
         let height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
@@ -54,6 +57,7 @@ pub(crate) fn workspace() -> io::Result<Rect> {
 /// origin. The Pill docks here rather than in the virtual-desktop union.
 pub(crate) fn primary() -> io::Result<Rect> {
     let _pixels = PhysicalPixels::enter()?;
+    // SAFETY: GetSystemMetrics takes an index and no pointers.
     unsafe {
         let width = GetSystemMetrics(SM_CXSCREEN);
         let height = GetSystemMetrics(SM_CYSCREEN);
@@ -101,6 +105,7 @@ impl Dib {
             },
             ..Default::default()
         };
+        // SAFETY: every handle is checked before use and owned by `dib`, whose Drop releases what was acquired; `info` and `bits` outlive the calls that use them.
         unsafe {
             let mut dib = Self {
                 screen: GetDC(null_mut()),
@@ -137,6 +142,7 @@ impl Dib {
         if rgba.len() != self.len {
             return Err(io::Error::other("DIB dimensions do not match the surface"));
         }
+        // SAFETY: `bits` points to `len` writable bytes of the DIB section, `rgba` was checked to be that long, and the two cannot overlap.
         unsafe {
             std::ptr::copy_nonoverlapping(rgba.as_ptr(), self.bits, self.len);
             for pixel in std::slice::from_raw_parts_mut(self.bits, self.len)
@@ -152,6 +158,7 @@ impl Dib {
     pub(super) fn capture(bounds: Rect) -> io::Result<RgbaImage> {
         let _pixels = PhysicalPixels::enter()?;
         let dib = Self::new(bounds.width, bounds.height)?;
+        // SAFETY: both DCs are owned by `dib`; after GdiFlush the section's `len` bytes are complete, and they are copied before it is dropped.
         let mut data = unsafe {
             if BitBlt(
                 dib.dc,
@@ -182,6 +189,7 @@ impl Dib {
 
 impl Drop for Dib {
     fn drop(&mut self) {
+        // SAFETY: releases only the non-null handles this value created, in reverse order.
         unsafe {
             if !self.previous.is_null() {
                 SelectObject(self.dc, self.previous);

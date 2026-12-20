@@ -72,6 +72,7 @@ unsafe extern "system" fn collect_monitor(
     data: LPARAM,
 ) -> i32 {
     // EnumDisplayMonitors invokes the callback synchronously.
+    // SAFETY: `data` is the Vec that `monitors` passed to EnumDisplayMonitors, which calls back synchronously while it is still borrowed.
     unsafe { &mut *(data as *mut Vec<HMONITOR>) }.push(monitor);
     1
 }
@@ -79,10 +80,12 @@ unsafe extern "system" fn collect_monitor(
 fn monitor_info(monitor: HMONITOR) -> Result<MonitorInfo, DesktopError> {
     let mut info = MONITORINFOEXW::default();
     info.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
+    // SAFETY: `info` is a live MONITORINFOEXW whose cbSize says how much Windows may write.
     if unsafe { GetMonitorInfoW(monitor, (&raw mut info).cast()) } == 0 {
         return Err(backend(io::Error::last_os_error()));
     }
     let (mut dpi, mut vertical) = (0, 0);
+    // SAFETY: both out-pointers are live u32 values for the duration of the call.
     let result = unsafe { GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi, &mut vertical) };
     if result < 0 || dpi == 0 {
         return Err(DesktopError::Backend(format!(
@@ -104,6 +107,7 @@ fn monitor_info(monitor: HMONITOR) -> Result<MonitorInfo, DesktopError> {
 
 pub(crate) fn exclude_from_capture(hwnd: HWND) -> bool {
     let mut actual = WDA_NONE;
+    // SAFETY: the handle is passed by value and a stale one is rejected; `actual` outlives the call.
     unsafe {
         SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) != 0
             && GetWindowDisplayAffinity(hwnd, &mut actual) != 0
@@ -112,6 +116,7 @@ pub(crate) fn exclude_from_capture(hwnd: HWND) -> bool {
 }
 
 fn probe_exclusion() -> bool {
+    // SAFETY: a throwaway window of a built-in class, created and destroyed on this thread; every pointer argument is static or null.
     unsafe {
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
@@ -148,6 +153,7 @@ impl Driver for Win32Desktop {
     fn monitors(&self) -> Result<Vec<MonitorInfo>, DesktopError> {
         let _pixels = PhysicalPixels::enter().map_err(backend)?;
         let mut handles: Vec<HMONITOR> = Vec::new();
+        // SAFETY: the callback only touches `handles`, which outlives this synchronous call.
         let ok = unsafe {
             EnumDisplayMonitors(
                 null_mut(),
@@ -177,6 +183,7 @@ impl Driver for Win32Desktop {
 
     fn active_window(&self) -> Result<Option<WindowInfo>, DesktopError> {
         let _pixels = PhysicalPixels::enter().map_err(backend)?;
+        // SAFETY: read-only queries on a window handle (a stale one fails), writing into buffers passed with their true length.
         unsafe {
             let hwnd = GetForegroundWindow();
             if hwnd.is_null() {
@@ -200,6 +207,7 @@ impl Driver for Win32Desktop {
     fn pointer(&self) -> Result<Option<(i32, i32, bool, bool)>, DesktopError> {
         let _pixels = PhysicalPixels::enter().map_err(backend)?;
         let mut point = POINT::default();
+        // SAFETY: `point` is a live POINT; the key state queries take no pointers.
         unsafe {
             if GetPhysicalCursorPos(&mut point) == 0 {
                 return Err(backend(io::Error::last_os_error()));
@@ -265,6 +273,7 @@ mod tests {
         let expected = {
             let _pixels = PhysicalPixels::enter().unwrap();
             let mut point = POINT::default();
+            // SAFETY: `point` is a live POINT.
             assert_ne!(unsafe { GetCursorPos(&mut point) }, 0);
             (point.x, point.y)
         };

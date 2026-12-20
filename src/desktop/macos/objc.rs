@@ -23,18 +23,21 @@ macro_rules! msg {
 pub(crate) use msg;
 
 pub(crate) fn class(name: &CStr) -> Id {
+    // SAFETY: `name` is a NUL-terminated string that outlives the call.
     unsafe { objc_getClass(name.as_ptr()) }
 }
 
 pub(crate) struct Pool(Id);
 impl Pool {
     pub(crate) fn new() -> Self {
+        // SAFETY: opens a pool that this value's Drop closes on the same thread (the raw pointer keeps it !Send).
         Self(unsafe { objc_autoreleasePoolPush() })
     }
 }
 
 impl Drop for Pool {
     fn drop(&mut self) {
+        // SAFETY: the token `new` returned, popped once.
         unsafe { objc_autoreleasePoolPop(self.0) };
     }
 }

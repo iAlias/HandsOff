@@ -147,6 +147,7 @@ impl Screenshot {
         // A successful bridge call transfers one retained reference.
         self.image
             .take()
+            // SAFETY: the bridge handed over one retained CGImage, taken from the Option so it is released once.
             .map(|image| unsafe { CGImage::from_ptr(image.as_ptr()) })
     }
 }
@@ -171,6 +172,7 @@ unsafe extern "C" {
 fn screenshots(screens: &mut [Screenshot], [canvas, pill]: [u32; 2]) -> Result<(), DesktopError> {
     let mut failed_display = 0;
     // The bridge copies its inputs and transfers images only when the batch succeeds.
+    // SAFETY: `screens` is a live slice passed with its length, and `failed_display` outlives the call.
     let status = unsafe {
         dd_screenshots(
             screens.as_mut_ptr(),
@@ -194,6 +196,7 @@ pub(crate) fn capture_capabilities() -> (bool, bool) {
         return (false, false);
     }
     // Do not synchronously capture on the AppKit thread during HUD setup.
+    // SAFETY: a capability query with no arguments.
     if unsafe { dd_has_screenshots() } {
         return (true, true);
     }
@@ -220,6 +223,7 @@ pub(super) fn capture(screens: &[Screen], bounds: Rect) -> Result<RgbaImage, Des
     let selected = screens
         .iter()
         .filter(|s| bounds.contains(s.pixels.x, s.pixels.y));
+    // SAFETY: a capability query with no arguments.
     if unsafe { dd_has_screenshots() } {
         let (excluded, generation) = HUD.lock().unwrap().snapshot().ok_or_else(|| {
             DesktopError::Backend("HUD window IDs unavailable for ScreenCaptureKit capture".into())
@@ -328,6 +332,7 @@ unsafe extern "C" {
 
 pub(super) fn active_window(screens: &[Screen]) -> Option<WindowInfo> {
     let _pool = Pool::new();
+    // SAFETY: each selector is sent with its declared signature; messaging a nil object returns zero.
     let pid = unsafe {
         let workspace = msg!(class(c"NSWorkspace"), c"sharedWorkspace", Id);
         let front = msg!(workspace, c"frontmostApplication", Id);
@@ -343,6 +348,7 @@ pub(super) fn active_window(screens: &[Screen]) -> Option<WindowInfo> {
     // Quartz returns front-to-back dictionaries. CFNumber and CFString are
     // toll-free bridged to NSNumber and NSString and borrowed from the list.
     for dict in &list {
+        // SAFETY: `dict` and its values are borrowed from `list`, which outlives this block; null strings and bounds are checked, and `rect` is a live CGRect.
         unsafe {
             let value = |key| CFDictionaryGetValue(*dict, key);
             if msg!(value(window::kCGWindowOwnerPID.cast()), c"intValue", i32) != pid
@@ -480,6 +486,7 @@ mod tests {
         let images = [tile(&displays[0], 1., 0.), tile(&displays[1], 0., 1.)];
         let mut requests = displays.each_ref().map(Screenshot::new);
         let mut stats = CaptureStats::default();
+        // SAFETY: the slices and `stats` are live for the call and laid out as the fixture declares them.
         let status = unsafe {
             dd_test_capture(
                 requests.as_mut_ptr(),
@@ -546,6 +553,7 @@ mod tests {
     #[test]
     #[ignore = "requires macOS 14+, screen recording permission and a visible window"]
     fn screen_capture_kit_requires_complete_hud_exclusion() {
+        // SAFETY: a capability query with no arguments.
         assert!(unsafe { dd_has_screenshots() });
         let display = screens().unwrap()[0];
         let grab = |ids| screenshots(&mut [Screenshot::new(&display)], ids);
@@ -576,6 +584,7 @@ mod tests {
     #[test]
     #[ignore = "requires macOS 14+, screen recording permission and two displays"]
     fn screen_capture_kit_multiple_displays() {
+        // SAFETY: a capability query with no arguments.
         assert!(unsafe { dd_has_screenshots() });
         let displays = screens().unwrap();
         assert!(displays.len() >= 2);
