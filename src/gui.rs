@@ -103,8 +103,9 @@ struct Text {
     stop: &'static str,
     autosave: &'static str,
     first_run: &'static str,
-    need_deepseek: &'static str,
+    need_key: &'static str,
     need_gemini: &'static str,
+    unreachable: &'static str,
     started_typing: &'static str,
     started_voice: &'static str,
     ended: &'static str,
@@ -121,7 +122,7 @@ const ITALIAN: Text = Text {
     subtitle: "Usa il computer a voce o scrivendo. HandsOff guarda lo schermo e clicca per te.",
     keys: "Chiavi API",
     deepseek: "DeepSeek, per scrivere i comandi",
-    gemini: "Gemini, per la voce",
+    gemini: "Gemini, per la voce (va bene anche per scrivere)",
     get_key: "Ottieni una chiave",
     show_keys: "Mostra le chiavi",
     keys_note: "Restano su questo computer e vanno solo al modello che scegli.",
@@ -139,9 +140,10 @@ const ITALIAN: Text = Text {
     start: "Avvia HandsOff",
     stop: "Ferma",
     autosave: "Le impostazioni si salvano da sole.",
-    first_run: "Per iniziare inserisci una chiave DeepSeek (per scrivere i comandi) o una chiave Gemini (per la voce), poi premi Avvia.",
-    need_deepseek: "Manca la chiave DeepSeek: serve per scrivere i comandi. Inseriscila qui sopra.",
+    first_run: "Per iniziare inserisci una chiave (DeepSeek o Gemini), poi premi Avvia. La voce richiede Gemini.",
+    need_key: "Manca la chiave: per scrivere i comandi serve DeepSeek o Gemini. Inseriscine una qui sopra.",
     need_gemini: "Manca la chiave Gemini: serve per la voce. Inseriscila qui sopra.",
+    unreachable: "Da questa rete non riesco a raggiungere {}: potrebbe essere bloccato dal provider, dal router o da una VPN. Prova un'altra rete, oppure usa una chiave Gemini, che funziona anche per scrivere.",
     started_typing: "In esecuzione. Scrivi i comandi nella barra in alto sullo schermo. Per fermarlo premi Stop o Esc due volte.",
     started_voice: "In ascolto: parla. Per fermarlo premi Stop sulla barra in alto o Esc due volte.",
     ended: "Sessione terminata.",
@@ -158,7 +160,7 @@ const ENGLISH: Text = Text {
     subtitle: "Use your computer by voice or text. HandsOff sees the screen and clicks for you.",
     keys: "API keys",
     deepseek: "DeepSeek, to type commands",
-    gemini: "Gemini, for voice",
+    gemini: "Gemini, for voice (also fine for typing)",
     get_key: "Get a key",
     show_keys: "Show the keys",
     keys_note: "They stay on this computer and go only to the model you choose.",
@@ -176,9 +178,10 @@ const ENGLISH: Text = Text {
     start: "Start HandsOff",
     stop: "Stop",
     autosave: "Settings are saved automatically.",
-    first_run: "To begin, enter a DeepSeek key (to type commands) or a Gemini key (for voice), then press Start.",
-    need_deepseek: "The DeepSeek key is missing: it is needed to type commands. Enter it above.",
+    first_run: "To begin, enter a key (DeepSeek or Gemini), then press Start. Voice needs Gemini.",
+    need_key: "The key is missing: typing commands needs DeepSeek or Gemini. Enter one above.",
     need_gemini: "The Gemini key is missing: it is needed for voice. Enter it above.",
+    unreachable: "This network cannot reach {}: it may be blocked by the provider, the router or a VPN. Try another network, or use a Gemini key, which also works for typing.",
     started_typing: "Running. Type commands in the bar at the top of the screen. To stop, press Stop or Esc twice.",
     started_voice: "Listening: speak. To stop, press Stop on the bar at the top or Esc twice.",
     ended: "Session ended.",
@@ -736,7 +739,7 @@ impl App {
         );
         if let Some(problem) = problem {
             let (line, field) = match problem {
-                Problem::NeedsDeepseek => (self.t.need_deepseek, ID_DEEPSEEK),
+                Problem::NeedsKey => (self.t.need_key, ID_DEEPSEEK),
                 Problem::NeedsGemini => (self.t.need_gemini, ID_GEMINI),
             };
             self.say(line);
@@ -843,6 +846,19 @@ impl App {
         });
     }
 
+    /// Open the page where a key is made, and say so if this network cannot
+    /// reach it: the browser alone only shows an endless blank page.
+    fn get_key(&self, url: &str, host: &'static str) {
+        open(self.hwnd.get(), url);
+        let (window, queue) = (self.hwnd.get() as isize, self.queue.clone());
+        let note = self.t.unreachable.replace("{}", host);
+        std::thread::spawn(move || {
+            if !settings::reachable(host, 443, Duration::from_secs(5)) {
+                post(window, &queue, Event::Line(note));
+            }
+        });
+    }
+
     fn event(&self, event: Event) {
         match event {
             Event::Line(line) => self.say(&line),
@@ -895,8 +911,13 @@ impl App {
                     unsafe { InvalidateRect(h, null(), 1) };
                 }
             }
-            ID_GET_DEEPSEEK => open(self.hwnd.get(), "https://platform.deepseek.com/api_keys"),
-            ID_GET_GEMINI => open(self.hwnd.get(), "https://aistudio.google.com/apikey"),
+            ID_GET_DEEPSEEK => self.get_key(
+                "https://platform.deepseek.com/api_keys",
+                "platform.deepseek.com",
+            ),
+            ID_GET_GEMINI => {
+                self.get_key("https://aistudio.google.com/apikey", "aistudio.google.com")
+            }
             ID_BROWSE => {
                 if let Some(file) = choose_file(self.hwnd.get()) {
                     set_text(self.control(ID_CONFIG), &file);
