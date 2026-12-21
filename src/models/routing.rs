@@ -39,10 +39,16 @@ impl RoutingConfig {
 
     /// Prefer duplex speech for voice sessions and fast chat for typed commands.
     pub fn interactive(text_only: bool) -> Self {
+        Self::interactive_with(text_only, credential_present)
+    }
+
+    /// `interactive`, told which keys exist. Typed commands use DeepSeek, and
+    /// Gemini when that is the only key there is.
+    fn interactive_with(text_only: bool, present: impl Fn(&str) -> bool) -> Self {
         let mut config = Self::local();
         for (name, adapter) in [("fast", "deepseek-chat"), ("live", "gemini-live")] {
             let profile = ProfileConfig::new(adapter);
-            if profile.credential_env().is_some_and(credential_present) {
+            if profile.credential_env().is_some_and(&present) {
                 config.profiles.insert(name.into(), profile);
             }
         }
@@ -372,6 +378,27 @@ pub fn build_models(config: &RoutingConfig) -> Result<ModelBundle, ModelError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn chosen(text_only: bool, deepseek: bool, gemini: bool) -> (String, String) {
+        let present = |variable: &str| match variable {
+            "DEEPSEEK_API_KEY" => deepseek,
+            "GEMINI_API_KEY" => gemini,
+            other => panic!("unexpected {other}"),
+        };
+        let config = RoutingConfig::interactive_with(text_only, present);
+        (config.routing.brain, config.routing.speech)
+    }
+
+    #[test]
+    fn typed_commands_use_gemini_when_it_is_the_only_key() {
+        assert_eq!(
+            chosen(true, false, true),
+            ("live".into(), "disabled".into())
+        );
+        assert_eq!(chosen(true, true, true).0, "fast");
+        assert_eq!(chosen(true, true, false).0, "fast");
+        assert_eq!(chosen(false, true, true).1, "passthrough");
+    }
 
     #[test]
     fn resolved_credentials_are_redacted() {

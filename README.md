@@ -116,12 +116,15 @@ From a terminal, on any system:
    DEEPSEEK_API_KEY=sk-...
    ```
 
-   For voice, add `GEMINI_API_KEY=...` too.
+   For voice, add `GEMINI_API_KEY=...` too. With only a Gemini key, typed
+   requests use Gemini as well. That helps where DeepSeek's sites are blocked
+   by the network: the settings window tells you when it cannot reach one.
 
 3. Run it.
 
    ```sh
-   # Typed requests with DeepSeek (click by name is on by default on Windows)
+   # Typed requests with DeepSeek, or Gemini if that is the only key
+   # (click by name is on by default on Windows)
    handsoff run --text-only
 
    # Voice and screen (uses Gemini Live when GEMINI_API_KEY is set)

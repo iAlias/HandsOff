@@ -4,7 +4,9 @@
 //! here, so it is tested on every platform.
 use std::{
     fs, io,
+    net::{TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -29,7 +31,9 @@ pub struct Settings {
 /// Something that must be fixed before a session can start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Problem {
-    NeedsDeepseek,
+    /// Typed commands need DeepSeek or Gemini, and have neither.
+    NeedsKey,
+    /// Voice needs Gemini.
     NeedsGemini,
 }
 
@@ -74,14 +78,15 @@ impl Settings {
     }
 
     /// What is missing for a session. A configuration file chooses its own
-    /// models, and says what it needs when it is loaded.
+    /// models, and says what it needs when it is loaded. Typed commands use
+    /// DeepSeek, and fall back to Gemini when that is the only key there is.
     pub fn problem(&self, deepseek: bool, gemini: bool) -> Option<Problem> {
         if self.config().is_some() {
             return None;
         }
         match (self.voice, deepseek, gemini) {
             (true, _, false) => Some(Problem::NeedsGemini),
-            (false, false, _) => Some(Problem::NeedsDeepseek),
+            (false, false, false) => Some(Problem::NeedsKey),
             _ => None,
         }
     }
@@ -127,6 +132,14 @@ impl Settings {
         }))
         .expect("a JSON value always serializes")
     }
+}
+
+/// Whether a TCP connection to `host:port` opens within `within`. Tells "this
+/// network cannot reach that site" apart from "the program is broken".
+pub fn reachable(host: &str, port: u16, within: Duration) -> bool {
+    (host, port).to_socket_addrs().is_ok_and(|mut found| {
+        found.any(|address| TcpStream::connect_timeout(&address, within).is_ok())
+    })
 }
 
 /// The key as written in the env file, parsed exactly as the program parses
@@ -259,7 +272,9 @@ mod tests {
             voice: true,
             ..Settings::default()
         };
-        assert_eq!(typing.problem(false, true), Some(Problem::NeedsDeepseek));
+        // Typed commands use DeepSeek, or Gemini when that is the only key.
+        assert_eq!(typing.problem(false, false), Some(Problem::NeedsKey));
+        assert_eq!(typing.problem(false, true), None);
         assert_eq!(typing.problem(true, false), None);
         assert_eq!(voice.problem(true, false), Some(Problem::NeedsGemini));
         assert_eq!(voice.problem(false, true), None);
@@ -272,6 +287,22 @@ mod tests {
             None,
             "a config file picks its own models"
         );
+    }
+
+    #[test]
+    fn a_closed_address_is_reported_quickly_and_an_open_one_is_not() {
+        let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = open.local_addr().unwrap().port();
+        assert!(reachable("127.0.0.1", port, Duration::from_secs(2)));
+        drop(open);
+        let started = std::time::Instant::now();
+        assert!(!reachable("127.0.0.1", port, Duration::from_secs(2)));
+        assert!(!reachable(
+            "no-such-host.invalid",
+            443,
+            Duration::from_secs(2)
+        ));
+        assert!(started.elapsed() < Duration::from_secs(6));
     }
 
     #[test]

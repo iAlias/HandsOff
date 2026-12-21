@@ -120,12 +120,16 @@ Da terminale, su qualsiasi sistema:
    DEEPSEEK_API_KEY=sk-...
    ```
 
-   Per la voce aggiungi anche `GEMINI_API_KEY=...`.
+   Per la voce aggiungi anche `GEMINI_API_KEY=...`. Con la sola chiave Gemini
+   anche le richieste scritte usano Gemini. Serve dove la rete blocca i siti di
+   DeepSeek: la finestra delle impostazioni ti avvisa quando non riesce a
+   raggiungerne uno.
 
 3. Avvialo.
 
    ```sh
-   # Richieste scritte con DeepSeek (su Windows il clic per nome è già attivo)
+   # Richieste scritte con DeepSeek, o con Gemini se è l'unica chiave
+   # (su Windows il clic per nome è già attivo)
    handsoff run --text-only
 
    # Voce e schermo (usa Gemini Live se c'è GEMINI_API_KEY)
