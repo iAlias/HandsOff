@@ -123,7 +123,7 @@ impl fmt::Debug for Secret {
     }
 }
 
-fn file_value(source: &str, variable: &str) -> Option<String> {
+pub(crate) fn file_value(source: &str, variable: &str) -> Option<String> {
     source.lines().find_map(|line| {
         let line = line.trim();
         let line = line.strip_prefix("export ").unwrap_or(line);

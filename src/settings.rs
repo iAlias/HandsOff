@@ -86,9 +86,14 @@ impl Settings {
         }
     }
 
-    /// The server's arguments for an agent that starts it later.
+    /// The server's arguments for an agent that starts it later, rehearsal
+    /// included.
     fn mcp_args(&self) -> Vec<String> {
-        let mut args = vec!["mcp".to_owned()];
+        let mut args = Vec::new();
+        if self.dry_run {
+            args.push("--dry-run".to_owned());
+        }
+        args.push("mcp".to_owned());
         if let Some(path) = self.config() {
             args.extend(["--config".to_owned(), path.to_owned()]);
         }
@@ -124,20 +129,11 @@ impl Settings {
     }
 }
 
-/// The key as written in the env file. Empty when it is not there.
+/// The key as written in the env file, parsed exactly as the program parses
+/// it. Empty when it is not there.
 pub fn read_key(dir: &Path, name: &str) -> String {
     let source = fs::read_to_string(dir.join(ENV_FILE)).unwrap_or_default();
-    source
-        .lines()
-        .find_map(|line| {
-            let line = line.trim();
-            let (key, value) = line
-                .strip_prefix("export ")
-                .unwrap_or(line)
-                .split_once('=')?;
-            (key.trim() == name).then(|| value.trim().to_owned())
-        })
-        .unwrap_or_default()
+    crate::models::routing::file_value(&source, name).unwrap_or_default()
 }
 
 /// Set (or, when empty, remove) keys in the env file. Other lines, comments
@@ -325,6 +321,26 @@ mod tests {
     }
 
     #[test]
+    fn the_window_reads_keys_the_way_the_program_does() {
+        let dir = scratch("quoted");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("env"),
+            "export DEEPSEEK_API_KEY=\"sk-quoted\"\nGEMINI_API_KEY='g'\n",
+        )
+        .unwrap();
+        assert_eq!(read_key(&dir, DEEPSEEK_KEY), "sk-quoted");
+        assert_eq!(read_key(&dir, GEMINI_KEY), "g");
+        fs::write(dir.join("env"), "DEEPSEEK_API_KEY=\"sk-broken\n").unwrap();
+        assert_eq!(
+            read_key(&dir, DEEPSEEK_KEY),
+            "",
+            "an unbalanced quote hides the key from the program and the window alike"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn claude_code_is_connected_with_this_executable() {
         let exe = Path::new(r"C:\Program Files\HandsOff\handsoff.exe");
         let plain = Settings::default();
@@ -344,6 +360,18 @@ mod tests {
         assert_eq!(
             Settings::claude_remove(),
             ["mcp", "remove", "handsoff", "--scope", "user"]
+        );
+        let rehearsal = Settings {
+            dry_run: true,
+            ..Settings::default()
+        };
+        assert_eq!(
+            rehearsal.claude_add(exe).split_off(6),
+            [
+                r"C:\Program Files\HandsOff\handsoff.exe",
+                "--dry-run",
+                "mcp"
+            ]
         );
         let routed = Settings {
             config: "routes.toml".into(),
@@ -367,5 +395,15 @@ mod tests {
         let server = &value["mcpServers"]["handsoff"];
         assert_eq!(server["command"], r"C:\Tools\handsoff.exe");
         assert_eq!(server["args"], serde_json::json!(["mcp"]));
+        let rehearsal = Settings {
+            dry_run: true,
+            ..Settings::default()
+        };
+        let rehearsed: serde_json::Value =
+            serde_json::from_str(&rehearsal.mcp_json(Path::new("handsoff.exe"))).unwrap();
+        assert_eq!(
+            rehearsed["mcpServers"]["handsoff"]["args"],
+            serde_json::json!(["--dry-run", "mcp"])
+        );
     }
 }
