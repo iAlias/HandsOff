@@ -290,19 +290,15 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_address_is_reported_quickly_and_an_open_one_is_not() {
+    fn an_open_address_is_reachable_and_a_closed_one_is_not() {
         let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = open.local_addr().unwrap().port();
         assert!(reachable("127.0.0.1", port, Duration::from_secs(2)));
         drop(open);
-        let started = std::time::Instant::now();
-        assert!(!reachable("127.0.0.1", port, Duration::from_secs(2)));
-        assert!(!reachable(
-            "no-such-host.invalid",
-            443,
-            Duration::from_secs(2)
-        ));
-        assert!(started.elapsed() < Duration::from_secs(6));
+        // Not timed: how fast a refusal comes back depends on the system
+        // (Windows retries for about two seconds), and a name lookup on the
+        // network the test happens to run on.
+        assert!(!reachable("127.0.0.1", port, Duration::from_secs(5)));
     }
 
     #[test]

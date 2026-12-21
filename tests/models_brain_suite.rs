@@ -1516,6 +1516,70 @@ async fn websocket_provider_close_code_is_reported_without_private_reason() {
 }
 
 #[tokio::test]
+async fn a_rejected_key_and_an_empty_account_say_what_to_do() {
+    for (status, hint) in [
+        ("401 Unauthorized", "check the API key"),
+        ("403 Forbidden", "check the API key"),
+        ("402 Payment Required", "out of credit"),
+    ] {
+        let listener = bind().await;
+        let model = brain::build(&profile(&listener, "deepseek-chat"), Some("test-key")).unwrap();
+        let server = tokio::spawn(async move {
+            Request::read(&listener)
+                .await
+                .respond_with_status(
+                    status,
+                    "application/json",
+                    r#"{"error":{"message":"private detail for proj-9","type":"invalid_request_error"}}"#,
+                )
+                .await;
+        });
+        let shown = model
+            .open(
+                context(),
+                stream::iter([frame(1, 8, 8), BrainInput::Text("hi".into())]).boxed(),
+            )
+            .try_next()
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            shown.starts_with(&format!("Model transport failed: HTTP {}", &status[..3])),
+            "{shown}"
+        );
+        assert!(shown.contains(hint), "{shown}");
+        assert!(!shown.contains("proj-9"), "{shown}");
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn an_account_out_of_credit_is_named_in_our_own_words() {
+    use tokio_tungstenite::tungstenite::protocol::{CloseFrame, frame::coding::CloseCode};
+    let listener = bind().await;
+    let live = brain::build(&live_profile(&listener), Some("live-test")).unwrap();
+    let server = tokio::spawn(async move {
+        let mut ws = live_server(&listener, true).await;
+        ws.close(Some(CloseFrame {
+            code: CloseCode::Error,
+            reason: "Your prepayment credits are depleted. Manage project proj-123 at https://example.test/billing".into(),
+        }))
+        .await
+        .unwrap();
+    });
+    let mut output = live.open(context(), stream::pending().boxed());
+    let shown = output.try_next().await.unwrap_err().to_string();
+    assert!(shown.contains("1011"), "{shown}");
+    assert!(shown.contains("out of credit"), "{shown}");
+    // The provider's own words can carry project names and links: not repeated.
+    assert!(
+        !shown.contains("proj-123") && !shown.contains("example.test"),
+        "{shown}"
+    );
+    server.await.unwrap();
+}
+
+#[tokio::test]
 async fn live_cancellation_keeps_the_original_scene_after_new_video() {
     let listener = bind().await;
     let live = brain::build(&live_profile(&listener), Some("live-test")).unwrap();

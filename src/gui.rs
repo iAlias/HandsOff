@@ -205,6 +205,8 @@ fn text() -> &'static Text {
 
 enum Event {
     Line(String),
+    /// What the session wrote on its error output: worth bringing the window back for.
+    Problem(String),
     Running,
     Ended(Option<i32>),
     Claude(Result<String, String>),
@@ -765,23 +767,34 @@ impl App {
         };
         let window = self.hwnd.get() as isize;
         let stdin = child.stdin.take().expect("stdin was piped");
-        for reader in [
-            child
-                .stdout
-                .take()
-                .map(|r| Box::new(r) as Box<dyn std::io::Read + Send>),
-            child
-                .stderr
-                .take()
-                .map(|r| Box::new(r) as Box<dyn std::io::Read + Send>),
+        for (reader, problems) in [
+            (
+                child
+                    .stdout
+                    .take()
+                    .map(|r| Box::new(r) as Box<dyn std::io::Read + Send>),
+                false,
+            ),
+            (
+                child
+                    .stderr
+                    .take()
+                    .map(|r| Box::new(r) as Box<dyn std::io::Read + Send>),
+                true,
+            ),
         ]
         .into_iter()
-        .flatten()
+        .filter_map(|(reader, problems)| Some((reader?, problems)))
         {
             let queue = self.queue.clone();
             std::thread::spawn(move || {
                 for line in BufReader::new(reader).lines().map_while(Result::ok) {
-                    post(window, &queue, Event::Line(line));
+                    let event = if problems {
+                        Event::Problem(line)
+                    } else {
+                        Event::Line(line)
+                    };
+                    post(window, &queue, event);
                 }
             });
         }
@@ -862,6 +875,17 @@ impl App {
     fn event(&self, event: Event) {
         match event {
             Event::Line(line) => self.say(&line),
+            Event::Problem(line) => {
+                self.say(&line);
+                // The session keeps running, paused, behind a minimized window:
+                // without this the reason is written where nobody looks.
+                // SAFETY: this window.
+                unsafe {
+                    if IsIconic(self.hwnd.get()) != 0 {
+                        ShowWindow(self.hwnd.get(), SW_RESTORE);
+                    }
+                }
+            }
             Event::Running => {
                 self.steady.set(true);
                 // SAFETY: this window.

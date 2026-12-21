@@ -131,6 +131,13 @@ From a terminal, on any system:
    handsoff run
    ```
 
+**"Paused — you have control" right after you speak** has two causes. You
+touched the mouse or keyboard, which is meant to pause it: press Resume. Or the
+model failed, and the reason is printed just before: `HTTP 401` or "check the
+API key" is a key the provider rejects, "out of credit" is an account with no
+balance (Gemini Live and DeepSeek both bill ahead). In the settings window the
+reason appears in the log box, and the window comes back if it was minimized.
+
 To pick a specific model, download
 [`handsoff.windows.toml`](handsoff.windows.toml), set its API model id in
 `model =`, and run `handsoff run --text-only --config handsoff.windows.toml`.

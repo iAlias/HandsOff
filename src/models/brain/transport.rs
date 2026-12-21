@@ -332,9 +332,19 @@ async fn http_error(response: reqwest::Response) -> ModelError {
     if reader.read_to_end(&mut body).await.is_ok()
         && let Ok(value) = serde_json::from_slice::<Value>(&body)
     {
-        return ModelError::Transport(provider_message(&status, &value["error"]));
+        return ModelError::Transport(with_hint(code, provider_message(&status, &value["error"])));
     }
-    ModelError::Transport(status)
+    ModelError::Transport(with_hint(code, status))
+}
+
+/// A status a person can act on gets one sentence of ours: a bare "HTTP 401"
+/// leaves them guessing between the key, the network and the program.
+fn with_hint(code: u16, message: String) -> String {
+    match code {
+        401 | 403 => format!("{message}: the provider rejected the key, check the API key"),
+        402 => format!("{message}: the account is out of credit, check billing with the provider"),
+        _ => message,
+    }
 }
 
 fn ws_error(_: WsError) -> ModelError {
@@ -348,13 +358,31 @@ pub async fn send(socket: &mut Socket, value: Value) -> Result<(), ModelError> {
         .map_err(ws_error)
 }
 
+/// What a provider's close frame means. The reason can carry project names and
+/// links, so it is never repeated; one that is plainly about money or limits
+/// becomes a sentence of our own, because that is the one a person can act on.
+fn close_message(code: u16, reason: &str) -> String {
+    let reason = reason.to_ascii_lowercase();
+    let money = ["credit", "billing", "quota"]
+        .iter()
+        .any(|word| reason.contains(word));
+    if money {
+        format!(
+            "WebSocket closed with code {code}: the account is out of credit or quota, \
+             check billing with the provider"
+        )
+    } else {
+        format!("WebSocket closed with code {code}")
+    }
+}
+
 pub async fn receive(socket: &mut Socket) -> Result<Option<Value>, ModelError> {
     while let Some(message) = socket.next().await {
         match message.map_err(ws_error)? {
             Message::Close(Some(frame)) if frame.code != CloseCode::Normal => {
-                let code = u16::from(frame.code);
-                return Err(ModelError::Transport(format!(
-                    "WebSocket closed with code {code}"
+                return Err(ModelError::Transport(close_message(
+                    u16::from(frame.code),
+                    &frame.reason,
                 )));
             }
             Message::Close(_) => return Ok(None),

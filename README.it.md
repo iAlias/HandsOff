@@ -136,6 +136,14 @@ Da terminale, su qualsiasi sistema:
    handsoff run
    ```
 
+**"Paused — you have control" subito dopo che parli** ha due cause. Hai toccato
+il mouse o la tastiera, e la pausa è voluta: premi Resume. Oppure il modello ha
+dato errore, e il motivo è scritto subito prima: `HTTP 401` o "check the API
+key" è una chiave che il fornitore rifiuta, "out of credit" è un account senza
+credito (Gemini Live e DeepSeek si pagano in anticipo). Nella finestra delle
+impostazioni il motivo compare nel riquadro del registro, e la finestra torna in
+primo piano se era ridotta a icona.
+
 Per scegliere un modello preciso, scarica
 [`handsoff.windows.toml`](handsoff.windows.toml), metti il suo id API in
 `model =` e avvia con
