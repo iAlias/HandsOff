@@ -16,6 +16,8 @@ api_key_env = "GEMINI_API_KEY"
 # Or pair local/OpenAI-compatible STT (whisper.cpp, faster-whisper, LocalAI) with any brain:
 # Set speech = "whisper" and brain = "fast" (or a local Ollama profile).
 # Custom/local endpoints skip API keys unless api_key_env is set.
+# Without a config file, HANDSOFF_STT_ENDPOINT does the same for a voice session;
+# the Windows settings window starts whisper.cpp and sets it for you.
 # [profiles.whisper]
 # adapter = "openai-transcribe"
 # model = "whisper-1"

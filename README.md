@@ -32,6 +32,7 @@ and it judges what a click would really press before doing it.
 - [What HandsOff adds](#what-handsoff-adds)
 - [Install](#install)
 - [Quick start](#quick-start)
+- [Free voice](#free-voice)
 - [How it works](#how-it-works)
 - [Instant commands](#instant-commands)
 - [Safety](#safety)
@@ -59,6 +60,7 @@ Windows window, so those are for **Windows**. The rest works everywhere.
 | **Dry run** | See what would be clicked and typed. Nothing is sent. |
 | **Italian** | Destructive words, instant commands and `apri <url>`. |
 | **Settings window** | Double-click `handsoff.exe`: API keys, typing or voice, Claude Code, all in a window. No terminal. |
+| **Free voice** | Speak without paying for Gemini: whisper.cpp transcribes on your computer and DeepSeek understands. Fetched once, about 200 MB. |
 | **Status orb** | The light on the bar is a small orb of moving colour: warm while it listens, cool while it works, still when it waits. |
 
 Password fields are never read: only names, roles, positions and the enabled
@@ -94,8 +96,8 @@ Linux/macOS one falls back to building with Cargo and the Windows one stops.
 ## Quick start
 
 **On Windows, double-click `handsoff.exe`.** A window opens where you paste an API
-key, choose between typing and speaking, and connect Claude Code if you want
-to. Nothing to type in a terminal. **Start HandsOff** then shows the bar at the
+key and choose how to talk to it: typing, speaking for free on this computer,
+or speaking with Gemini Live. You can also connect Claude Code there. Nothing to type in a terminal. **Start HandsOff** then shows the bar at the
 top of the screen: type your commands there (or speak, in voice mode). Closing
 the window ends the session.
 
@@ -141,6 +143,25 @@ reason appears in the log box, and the window comes back if it was minimized.
 To pick a specific model, download
 [`handsoff.windows.toml`](handsoff.windows.toml), set its API model id in
 `model =`, and run `handsoff run --text-only --config handsoff.windows.toml`.
+
+## Free voice
+
+**I speak, free** in the settings window needs only the DeepSeek key. The first
+time you press Start, it downloads whisper.cpp's server (9 MB, from its GitHub
+release) and the multilingual "small" model (190 MB, from Hugging Face) into
+`~/.config/handsoff/voice`. Both are checked against a SHA-256 written into the
+program before anything runs, and a file that does not match is deleted. The
+server listens on 127.0.0.1 only and stops with the session, or with the window
+if that crashes. Your voice stays on the computer: DeepSeek gets the text, as
+it does for typed commands.
+
+It listens for the language of Windows, Italian or English. For another one,
+or `auto`, put `language = "es"` in `~/.config/handsoff/settings.toml`. On a
+laptop CPU a short command is ready one to four seconds after you stop
+speaking. That is slower than Gemini Live, and there is no spoken reply.
+
+From a terminal, point a session at any OpenAI-compatible transcriber:
+`HANDSOFF_STT_ENDPOINT=http://127.0.0.1:8080/v1 handsoff run`.
 
 ## How it works
 
@@ -251,8 +272,10 @@ number is refused if that control has moved or gone.
 - "Connect to Claude Code" runs `claude mcp add --scope user` for you. It needs
   the `claude` command, and it records the path of this `handsoff.exe`: connect
   again if you move it.
-- The window is about 620 logical pixels tall, which does not fit a 1080p
+- The window is about 640 logical pixels tall, which does not fit a 1080p
   screen scaled above 150%.
+- The free voice is set up by the Windows window only. It transcribes on the
+  CPU, and a noisy room or a one-word command can be misheard.
 - The orb is small, the size of an icon on the bar. It does not follow your
   voice level yet.
 - Not yet tried on many real desktops. Binaries are not Authenticode-signed.
