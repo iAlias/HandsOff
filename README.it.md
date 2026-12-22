@@ -62,7 +62,7 @@ ovunque.
 | **Italiano** | Parole distruttive, comandi istantanei e `apri <url>`. |
 | **Finestra delle impostazioni** | Doppio clic su `handsoff.exe`: chiavi API, scrivere o parlare, Claude Code, tutto in una finestra. Niente terminale. |
 | **Voce gratuita** | Parli senza pagare Gemini: whisper.cpp trascrive sul tuo computer e DeepSeek capisce. Si scarica una volta, circa 200 MB. |
-| **Pallina di stato** | La luce sulla barra è una piccola sfera di colori in movimento: calda mentre ascolta, fredda mentre lavora, ferma quando aspetta. |
+| **Pallina di stato** | Un pallino in alto sullo schermo e nient'altro: caldo mentre ascolta, freddo mentre lavora, fermo quando aspetta. Cliccalo per scrivere o per fermarlo. |
 
 I campi password non vengono mai letti: si raccolgono solo nomi, ruoli,
 posizioni e stato abilitato.
@@ -102,11 +102,12 @@ ferma.
 **Su Windows, fai doppio clic su `handsoff.exe`.** Si apre una finestra dove incolli
 una chiave API e scegli come parlargli: scrivendo, a voce gratis su questo
 computer, o a voce con Gemini Live. Lì puoi anche collegare Claude Code.
-Non c'è niente da digitare in un terminale. **Avvia HandsOff** mostra poi la
-barra in alto sullo schermo: scrivi lì i comandi (o parla, in modalità voce).
-Chiudere la finestra termina la sessione.
+Non c'è niente da digitare in un terminale. **Avvia HandsOff** mostra poi un
+pallino in alto sullo schermo. In modalità voce basta parlare. Per scrivere clicca
+il pallino: si apre in una barra con la casella di testo e **Stop**, e torna un
+pallino quando premi Invio. Chiudere la finestra termina la sessione.
 
-![La barra di HandsOff: pronta, in ascolto, al lavoro, in attesa di Confirm, in pausa](docs/hud.png)
+![HandsOff sullo schermo: pronto, in ascolto, al lavoro, mentre scrivi, in attesa di Confirm, in pausa](docs/hud.png)
 
 Da terminale, su qualsiasi sistema:
 
@@ -157,17 +158,20 @@ Per scegliere un modello preciso, scarica
 
 **Parlo, gratis** nella finestra delle impostazioni richiede solo la chiave
 DeepSeek. La prima volta che premi Avvia scarica il server di whisper.cpp
-(9 MB, dalla sua release su GitHub) e il modello multilingue "small" (190 MB, da
-Hugging Face) in `~/.config/handsoff/voice`. Prima che giri qualcosa, entrambi
-vengono confrontati con uno SHA-256 scritto nel programma, e un file che non
+(9 MB, dalla sua release su GitHub), il modello multilingue "small" (190 MB) e un
+rilevatore di voce (meno di 1 MB, entrambi da Hugging Face) in
+`~/.config/handsoff/voice`. Prima che giri qualcosa, tutti vengono confrontati con uno SHA-256 scritto nel programma, e un file che non
 corrisponde viene cancellato. Il server ascolta solo su 127.0.0.1 e si ferma con
 la sessione, o con la finestra se questa si blocca. La tua voce resta sul
 computer: a DeepSeek arriva il testo, come per i comandi scritti.
 
 Ascolta la lingua di Windows, italiano o inglese. Per un'altra lingua, o per
 `auto`, scrivi `language = "es"` in `~/.config/handsoff/settings.toml`. Sulla CPU
-di un portatile un comando breve è pronto da uno a quattro secondi dopo che hai
-smesso di parlare, quindi più lentamente che con Gemini Live. Le risposte le
+di un portatile un comando breve è pronto circa tre secondi dopo che hai smesso di
+parlare, quindi più lentamente che con Gemini Live. Colpi e ronzii vengono scartati
+prima della trascrizione, e un suono che non è fatto di parole non interrompe il
+lavoro in corso. Un sito o un nome sentito male lo corregge DeepSeek dal suono:
+"fatto cotidiano punto it" apre comunque `ilfattoquotidiano.it`. Le risposte le
 legge ad alta voce la voce di Windows nella tua lingua, circa un secondo dopo che
 sono pronte. Il microfono è spento mentre la risposta suona e per mezzo secondo
 dopo, così HandsOff non scambia la propria voce per un comando.
@@ -213,11 +217,14 @@ ricarica, seleziona tutto e cerca valgono solo con un browser in primo piano.
 | `pulisci lo schermo` | `clear screen` |
 | `apri https://…` | `open https://…` |
 | `apri il browser` (quello predefinito) | `open the browser` |
+| `metti a schermo intero` (in un browser) | `full screen` |
 
 ## Sicurezza
 
 - **Stop immediato**: tocca il mouse o la tastiera e HandsOff si mette in pausa.
-  Esc due volte, o **Stop**, chiude la sessione.
+  Esc due volte, oppure il pallino e poi **Stop**, chiude la sessione, e il pallino
+  sparisce dallo schermo. Esc due volte ferma tutte le sessioni di HandsOff, anche
+  quelle di Claude Code.
 - **Conferma prima del danno**: un'azione trattenuta aspetta un clic fisico su
   **Confirm** nell'HUD e viene scartata dopo 10 secondi. Nessuna richiesta MCP e
   nessuna risposta di un modello può confermarla.
@@ -301,8 +308,8 @@ più.
   1080p scalato oltre il 150%.
 - La voce gratuita si attiva solo dalla finestra di Windows. Trascrive sulla
   CPU, e in una stanza rumorosa o con un comando di una parola può capire male.
-- La pallina è piccola, come un'icona sulla barra. Non segue ancora il volume
-  della voce.
+- Il pallino non si può ancora trascinare: per abbassarlo c'è `--hud-top-offset`.
+  Non segue il volume della voce.
 - Non è ancora stato provato su molti computer reali. I binari non sono firmati
   con Authenticode.
 

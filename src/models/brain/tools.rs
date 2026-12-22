@@ -389,6 +389,13 @@ fn target(value: &Value, field: &str) -> Result<Target, ModelError> {
             return point(p, &format!("{field}.point")).map(Target::Point);
         }
     }
+    // Models often drop the "point" wrapper. Two fractions can mean nothing else.
+    if value
+        .as_object()
+        .is_some_and(|o| o.len() == 2 && o.contains_key("x") && o.contains_key("y"))
+    {
+        return point(value, field).map(Target::Point);
+    }
     Err(invalid(format!(
         r#"{field} must contain exactly one of {{"query":"label"}} or {{"point":{{"x":0.5,"y":0.5}}}} with coordinates in [0,1]"#
     )))
@@ -425,9 +432,14 @@ fn parse(name: &str, args: &Value) -> Result<Update, ModelError> {
             });
         }
         "semantic_action" => {
+            let intent = string("intent")?;
+            let mut target = string("target")?;
+            if intent == "open_url" && target.contains('.') && !target.contains([':', ' ']) {
+                target.insert_str(0, "https://");
+            }
             return Ok(Update::SemanticAction {
-                intent: string("intent")?,
-                target: string("target")?,
+                intent,
+                target,
                 expected_effect: string("expected_effect")?,
             });
         }

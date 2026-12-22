@@ -23,6 +23,8 @@ pub(super) use animation::Cues;
 use animation::{Animation, Canvas, FRAME, FeedbackInbox};
 
 const LAYOUT_SETTLE: Duration = Duration::from_millis(250);
+/// How long a HUD with nothing more to say stays before it leaves the screen.
+const LINGER: Duration = Duration::from_millis(1500);
 
 type ResultOf<T> = Result<T, OverlayError>;
 
@@ -217,7 +219,7 @@ impl NativeOverlay {
     pub fn with_top_offset(top_offset: u32) -> ResultOf<Self> {
         Self::with_options(HudOptions {
             top_offset,
-            scale: None,
+            ..Default::default()
         })
     }
 
@@ -416,6 +418,7 @@ struct Hud<S> {
     countdown: Option<String>,
     answered: Option<u64>,
     options: HudOptions,
+    vanish_at: Option<Instant>,
 }
 
 impl<S: Surfaces> Hud<S> {
@@ -431,7 +434,7 @@ impl<S: Surfaces> Hud<S> {
             events,
             HudOptions {
                 top_offset,
-                scale: None,
+                ..Default::default()
             },
             Shared::default(),
         )
@@ -464,6 +467,7 @@ impl<S: Surfaces> Hud<S> {
             countdown: None,
             answered: None,
             options,
+            vanish_at: None,
             shared,
             context: HudContext::default(),
             animation: Animation::default(),
@@ -543,7 +547,12 @@ impl<S: Surfaces> Hud<S> {
         }
     }
 
+    fn vanished(&self) -> bool {
+        self.vanish_at.is_some_and(|at| Instant::now() >= at)
+    }
+
     fn set_mapped(&mut self, visible: bool) -> ResultOf<()> {
+        let visible = visible && !self.vanished();
         if self.mapped != visible {
             self.windows.set_visible(visible)?;
             self.mapped = visible;
@@ -712,6 +721,15 @@ impl<S: Surfaces> Hud<S> {
         }
         let now = Instant::now();
         self.countdown = scene.pill.countdown(now);
+        let over = match scene.pill {
+            PillState::Terminated => true,
+            PillState::Ready => self.options.quiet && scene.shapes.is_empty(),
+            _ => false,
+        };
+        self.vanish_at = (self.live && over).then(|| {
+            self.vanish_at
+                .unwrap_or(self.scene.as_ref().map_or(now, |_| now + LINGER))
+        });
         self.transient = transient;
         self.workspace = workspace;
         self.layout = Some(layout);
@@ -991,6 +1009,10 @@ impl<S: Surfaces> Hud<S> {
         if self.hidden != 0 {
             self.deferred |= repaint;
             return Ok(());
+        }
+        if self.vanished() {
+            self.set_focus(false)?;
+            return self.set_mapped(false);
         }
         self.refresh(now, state, countdown, repaint)
     }

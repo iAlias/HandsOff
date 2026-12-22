@@ -528,7 +528,7 @@ fn draw_orb(p: &mut Pixmap, layout: &PillLayout, state: &PillState, elapsed: f32
     let s = layout.scale;
     let look = look(state);
     let t = elapsed * look.speed;
-    let (cx, cy) = (24. * s, layout.orb.y as f32 + 18. * s);
+    let (cx, cy) = (layout.orb.x as f32 + 16. * s, layout.orb.y as f32 + 18. * s);
     // Largest case: 12 * 1.1 + the 2 px halo stays inside the 15.5 px wipe.
     let r = 12. * s * (1. + look.swell * (t * 1.6).sin());
     // Wipe the previous frame: the box is plain pill background.
@@ -977,6 +977,7 @@ mod orb_tests {
                 Some(HudPhase::Clicking),
                 Some(0.6),
             ),
+            (PillState::Editing, "open the calendar", None, None),
             (review, "", None, None),
             (PillState::Paused, "", None, None),
         ];
@@ -985,12 +986,13 @@ mod orb_tests {
         for (state, command, phase, t) in rows {
             let mut s = scene(state.clone());
             s.bounds.width = 1400;
-            let layout = PillLayout::with_options(
+            let layout = PillLayout::live(
                 &s,
                 s.bounds,
                 HudOptions {
                     top_offset: 0,
                     scale: Some(scale as f32),
+                    quiet: false,
                 },
             );
             let pill = renderer.pill(&state, &layout, command, phase).unwrap();

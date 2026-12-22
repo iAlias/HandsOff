@@ -56,6 +56,9 @@ pub fn build(
         "openai-transcription" | "openai-transcribe" | "openai-stt" => {
             Ok(Arc::new(openai::Transcriber::new(profile, api_key)?))
         }
+        "whisper-server" => Ok(Arc::new(
+            openai::Transcriber::new(profile, api_key)?.on_this_computer(),
+        )),
         _ => Err(ModelError::Config("Unknown speech adapter".into())),
     }
 }

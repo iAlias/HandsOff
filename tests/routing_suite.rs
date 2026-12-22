@@ -131,7 +131,7 @@ async fn serve(listener: &TcpListener, role: &str, key: &str, reply: &str) -> Va
     let body: Value = serde_json::from_slice(&body).unwrap();
     if matches!(role, "chat/completions" | "messages" | "api/chat") {
         assert_eq!(body["model"], "fixture");
-        assert!(body["messages"][0]["content"].to_string().contains("ping"));
+        assert!(body["messages"].to_string().contains("ping"));
     } else if role == "responses" {
         assert_eq!(body["model"], "fixture");
         assert_eq!(body["input"][0]["content"][0]["text"], "ping");
@@ -948,7 +948,7 @@ async fn target_guidance_follows_the_selected_motor() {
         .await;
         client.await.unwrap().unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["messages"][0]["role"], "user");
+        assert_eq!(body["messages"][0]["role"], "system");
         let click = body["tools"]
             .as_array()
             .unwrap()

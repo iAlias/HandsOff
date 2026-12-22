@@ -54,6 +54,18 @@ pub const MODEL: Asset<'static> = Asset {
     sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
 };
 
+/// Silero's voice detector, under a megabyte: a knock or a fan is dropped
+/// before whisper can hear words in it.
+pub const DETECTOR: Asset<'static> = Asset {
+    url: "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v5.1.2.bin",
+    bytes: 885_098,
+    sha256: "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf",
+};
+
+const DETECTOR_FILE: &str = "ggml-silero-v5.1.2.bin";
+/// Spelling to imitate. Whisper then writes sites as addresses and expects commands.
+const ITALIAN_EXAMPLES: &str = "Vai su ilfattoquotidiano.it. Apri repubblica.it. \
+    Vai su youtube.com. Metti a schermo intero. Chiudi la scheda. Apri Google Chrome.";
 const MODEL_FILE: &str = "ggml-small-q5_1.bin";
 const SERVER_IN_ARCHIVE: &str = "Release/whisper-server.exe";
 
@@ -67,6 +79,7 @@ pub enum Step {
 pub struct Engine {
     pub server: PathBuf,
     pub model: PathBuf,
+    pub detector: PathBuf,
 }
 
 /// `~/.config/handsoff/voice`: the server and the model live beside the keys.
@@ -82,10 +95,17 @@ fn model_path(dir: &Path) -> PathBuf {
     dir.join(MODEL_FILE)
 }
 
-/// Both files are there. Only a verified download is ever renamed into place.
+/// Every file is there. Only a verified download is ever renamed into place.
 pub fn installed(dir: &Path) -> Option<Engine> {
-    let (server, model) = (server_path(dir), model_path(dir));
-    (server.is_file() && model.is_file()).then_some(Engine { server, model })
+    let engine = Engine {
+        server: server_path(dir),
+        model: model_path(dir),
+        detector: dir.join(DETECTOR_FILE),
+    };
+    [&engine.server, &engine.model, &engine.detector]
+        .iter()
+        .all(|file| file.is_file())
+        .then_some(engine)
 }
 
 /// Everything needed, fetched if it is missing. `progress` hears the percent
@@ -95,13 +115,12 @@ pub fn ensure(
     progress: &dyn Fn(Step, u8),
     cancel: &AtomicBool,
 ) -> Result<Engine, String> {
-    ensure_with(dir, &ENGINE, &MODEL, progress, cancel)
+    ensure_with(dir, [&ENGINE, &MODEL, &DETECTOR], progress, cancel)
 }
 
 fn ensure_with(
     dir: &Path,
-    engine: &Asset,
-    model: &Asset,
+    [engine, model, detector]: [&Asset; 3],
     progress: &dyn Fn(Step, u8),
     cancel: &AtomicBool,
 ) -> Result<Engine, String> {
@@ -131,6 +150,11 @@ fn ensure_with(
     }
     if !model_path(dir).is_file() {
         fetch(model, &model_path(dir), Step::Model, progress, cancel)?;
+    }
+    let to = dir.join(DETECTOR_FILE);
+    if !to.is_file() {
+        // Over in a second: not worth a progress line.
+        fetch(detector, &to, Step::Model, &|_, _| {}, cancel)?;
     }
     installed(dir).ok_or_else(|| "the voice engine is incomplete".into())
 }
@@ -241,7 +265,7 @@ pub fn free_port() -> io::Result<u16> {
 
 /// The server's arguments: this computer only, and the path the program asks.
 fn server_args(engine: &Engine, language: &str, port: u16, threads: usize) -> Vec<String> {
-    vec![
+    let mut args = vec![
         "-m".into(),
         engine.model.display().to_string(),
         "-l".into(),
@@ -256,7 +280,16 @@ fn server_args(engine: &Engine, language: &str, port: u16, threads: usize) -> Ve
         threads.to_string(),
         // Noise is not transcribed as "[BLANK_AUDIO]" or "(musica)".
         "--suppress-nst".into(),
-    ]
+        "--vad".into(),
+        "--vad-model".into(),
+        engine.detector.display().to_string(),
+        // Retrying a doubtful clip multiplies the wait and rarely helps.
+        "--no-fallback".into(),
+    ];
+    if language == "it" {
+        args.extend(["--prompt".into(), ITALIAN_EXAMPLES.into()]);
+    }
+    args
 }
 
 /// The address to give the program: it appends `/audio/transcriptions`.
@@ -440,11 +473,11 @@ mod tests {
 
     #[test]
     fn the_pinned_assets_are_well_formed() {
-        for asset in [&ENGINE, &MODEL] {
+        for asset in [&ENGINE, &MODEL, &DETECTOR] {
             assert_eq!(asset.sha256.len(), 64);
             assert!(asset.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
             assert!(asset.url.starts_with("https://"));
-            assert!(asset.bytes > 1_000_000);
+            assert!(asset.bytes > 500_000);
         }
     }
 
@@ -475,7 +508,13 @@ mod tests {
         let seen = std::sync::Mutex::new(Vec::new());
         let progress = |step, percent| seen.lock().unwrap().push((step, percent));
         let cancel = AtomicBool::new(false);
-        let found = ensure_with(&target, &engine_asset, &model_asset, &progress, &cancel).unwrap();
+        let found = ensure_with(
+            &target,
+            [&engine_asset, &model_asset, &model_asset],
+            &progress,
+            &cancel,
+        )
+        .unwrap();
         assert!(found.server.is_file() && found.model.is_file());
         assert_eq!(fs::read(&found.model).unwrap(), model);
         let seen = seen.into_inner().unwrap();
@@ -491,7 +530,7 @@ mod tests {
             bytes: 1,
             sha256: "00",
         };
-        ensure_with(&target, &nothing, &nothing, &|_, _| {}, &cancel).unwrap();
+        ensure_with(&target, [&nothing; 3], &|_, _| {}, &cancel).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -549,12 +588,16 @@ mod tests {
         let engine = Engine {
             server: PathBuf::from(r"C:\v\server.exe"),
             model: PathBuf::from(r"C:\v\model.bin"),
+            detector: PathBuf::from(r"C:\v\vad.bin"),
         };
         let args = server_args(&engine, "it", 4321, 4);
         let after = |flag: &str| &args[args.iter().position(|a| a == flag).unwrap() + 1];
         assert_eq!(after("--host"), "127.0.0.1");
         assert_eq!(after("--port"), "4321");
         assert_eq!(after("-l"), "it");
+        assert_eq!(after("--vad-model"), r"C:\v\vad.bin");
+        assert!(after("--prompt").contains("ilfattoquotidiano.it"));
+        assert!(!server_args(&engine, "en", 1, 4).contains(&"--prompt".to_owned()));
         assert_eq!(after("--inference-path"), "/v1/audio/transcriptions");
         assert_eq!(endpoint(4321), "http://127.0.0.1:4321/v1");
     }

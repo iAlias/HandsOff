@@ -61,7 +61,7 @@ Windows window, so those are for **Windows**. The rest works everywhere.
 | **Italian** | Destructive words, instant commands and `apri <url>`. |
 | **Settings window** | Double-click `handsoff.exe`: API keys, typing or voice, Claude Code, all in a window. No terminal. |
 | **Free voice** | Speak without paying for Gemini: whisper.cpp transcribes on your computer and DeepSeek understands. Fetched once, about 200 MB. |
-| **Status orb** | The light on the bar is a small orb of moving colour: warm while it listens, cool while it works, still when it waits. |
+| **Status orb** | A dot at the top of the screen and nothing else: warm while it listens, cool while it works, still when it waits. Click it to type or to stop. |
 
 Password fields are never read: only names, roles, positions and the enabled
 state are collected.
@@ -97,11 +97,12 @@ Linux/macOS one falls back to building with Cargo and the Windows one stops.
 
 **On Windows, double-click `handsoff.exe`.** A window opens where you paste an API
 key and choose how to talk to it: typing, speaking for free on this computer,
-or speaking with Gemini Live. You can also connect Claude Code there. Nothing to type in a terminal. **Start HandsOff** then shows the bar at the
-top of the screen: type your commands there (or speak, in voice mode). Closing
-the window ends the session.
+or speaking with Gemini Live. You can also connect Claude Code there. Nothing to type in a terminal. **Start HandsOff** then shows a
+small dot at the top of the screen. In voice mode, just speak. To type, click
+the dot: it opens into a bar with a text box and **Stop**, and goes back to a dot
+when you press Enter. Closing the window ends the session.
 
-![The HandsOff bar: ready, listening, working, waiting for Confirm, paused](docs/hud.png)
+![HandsOff on screen: ready, listening, working, typing, waiting for Confirm, paused](docs/hud.png)
 
 From a terminal, on any system:
 
@@ -149,8 +150,8 @@ To pick a specific model, download
 
 **I speak, free** in the settings window needs only the DeepSeek key. The first
 time you press Start, it downloads whisper.cpp's server (9 MB, from its GitHub
-release) and the multilingual "small" model (190 MB, from Hugging Face) into
-`~/.config/handsoff/voice`. Both are checked against a SHA-256 written into the
+release), the multilingual "small" model (190 MB) and a voice detector (under
+1 MB, both from Hugging Face) into `~/.config/handsoff/voice`. All are checked against a SHA-256 written into the
 program before anything runs, and a file that does not match is deleted. The
 server listens on 127.0.0.1 only and stops with the session, or with the window
 if that crashes. Your voice stays on the computer: DeepSeek gets the text, as
@@ -158,8 +159,11 @@ it does for typed commands.
 
 It listens for the language of Windows, Italian or English. For another one,
 or `auto`, put `language = "es"` in `~/.config/handsoff/settings.toml`. On a
-laptop CPU a short command is ready one to four seconds after you stop
-speaking, which is slower than Gemini Live. Answers are read aloud by the
+laptop CPU a short command is ready about three seconds after you stop
+speaking, which is slower than Gemini Live. Knocks and hums are dropped before
+they are transcribed, and a sound that is not words does not interrupt the work in
+progress. A site or name heard wrong is corrected by DeepSeek from its sound, so
+"fatto cotidiano punto it" still opens `ilfattoquotidiano.it`. Answers are read aloud by the
 Windows voice of your display language, about a second after they are ready. The
 microphone is off while an answer plays and for half a second after it, so
 HandsOff does not take its own voice for a command.
@@ -203,11 +207,13 @@ and find act only when a browser is focused.
 | `clear screen` | `pulisci lo schermo` |
 | `open https://…` | `apri https://…` |
 | `open the browser` (the default one) | `apri il browser` |
+| `full screen` (in a browser) | `metti a schermo intero` |
 
 ## Safety
 
 - **Stop instantly**: touch the mouse or keyboard and HandsOff pauses. Escape
-  twice or **Stop** ends the session.
+  twice, or the dot and then **Stop**, ends the session, and the dot leaves the
+  screen. Escape twice stops every HandsOff session, Claude Code's included.
 - **Confirm before damage**: a held action waits for a physical click on
   **Confirm** on the HUD, and is dropped after 10 seconds. No MCP request or
   model reply can confirm it.
@@ -285,8 +291,8 @@ number is refused if that control has moved or gone.
   screen scaled above 150%.
 - The free voice is set up by the Windows window only. It transcribes on the
   CPU, and a noisy room or a one-word command can be misheard.
-- The orb is small, the size of an icon on the bar. It does not follow your
-  voice level yet.
+- The dot cannot be dragged yet: move it down with `--hud-top-offset`. It does not
+  follow your voice level.
 - Not yet tried on many real desktops. Binaries are not Authenticode-signed.
 
 Planned: click by name on Linux (AT-SPI) and macOS (AX), and replaying tasks

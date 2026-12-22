@@ -37,7 +37,7 @@ pub fn platform_overlay_with_top_offset(
 ) -> Result<std::sync::Arc<dyn Overlay>, OverlayError> {
     platform_overlay_with_options(HudOptions {
         top_offset,
-        scale: None,
+        ..Default::default()
     })
 }
 
@@ -105,6 +105,9 @@ pub struct HudOptions {
     /// Physical pixels, including on Retina displays.
     pub top_offset: u32,
     pub scale: Option<f32>,
+    /// Show nothing while there is nothing to do. For sessions that another
+    /// program opens and may never use, such as an MCP server's.
+    pub quiet: bool,
 }
 
 impl Default for HudOptions {
@@ -112,6 +115,7 @@ impl Default for HudOptions {
         Self {
             top_offset: DEFAULT_TOP_OFFSET,
             scale: None,
+            quiet: false,
         }
     }
 }

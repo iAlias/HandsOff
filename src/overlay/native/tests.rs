@@ -747,14 +747,7 @@ fn audit_live_stop_is_fixed_in_display_pixels() {
         for scale in [1., 1.5, 2., 0.5, 3.] {
             hud.options.scale = Some(scale);
             let mut reference = None;
-            for state in [
-                PillState::Ready,
-                PillState::Listening,
-                PillState::Running,
-                PillState::Editing,
-                PillState::Paused,
-                review_state(),
-            ] {
+            for state in [PillState::Editing, review_state()] {
                 show(&mut hud, state);
                 let l = hud.layout.as_ref().unwrap();
                 let host = hud.windows.dock.unwrap();
@@ -1246,7 +1239,7 @@ async fn queued_cancel_cannot_confirm_after_same_origin_resize() {
 async fn queued_editor_click_cannot_authorize_a_new_review() {
     let mut hud = live_on(1920, 96);
     let mut events = hud.events.stream();
-    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Editing);
     assert!(
         hud.layout
             .as_ref()
@@ -1270,8 +1263,8 @@ async fn queued_editor_click_cannot_authorize_a_new_review() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn queued_stop_survives_resize_in_running_and_paused() {
-    for pill in [PillState::Running, PillState::Paused] {
+async fn queued_stop_survives_resize_while_editing_and_paused() {
+    for pill in [PillState::Editing, PillState::Paused] {
         let mut hud = live_on(1920, 96);
         let mut events = hud.events.stream();
         show(&mut hud, pill);
@@ -1412,7 +1405,7 @@ async fn changed_review_id_rearms_confirm_but_repainting_same_review_does_not() 
 async fn queued_editor_click_cannot_cancel_a_new_review() {
     let mut hud = live_on(1920, 96);
     let mut events = hud.events.stream();
-    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Editing);
     let local = (530, 38);
     let old = hud.layout.as_ref().unwrap();
     assert!(old.editor.unwrap().contains(local.0, local.1));
@@ -1455,7 +1448,7 @@ async fn queued_editor_click_cannot_cancel_a_new_review() {
 fn failed_redock_keeps_the_visible_stop_active() {
     let mut hud = live_on(1920, 96);
     let mut events = hud.events.stream();
-    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Editing);
     let stop = click(hud.layout.as_ref().unwrap().stop);
     hud.windows.dpi = Some(144);
     hud.windows.fail_draw = true;
@@ -1495,22 +1488,26 @@ fn stale_editor_click_does_not_resume_newly_paused_session() {
         let mut events = hud.events.stream();
         hud.windows.server_time = Some(100);
         show(&mut hud, state);
-        let local = (530, 38);
+        let local = (20, 20);
         let old = hud.layout.as_ref().unwrap();
-        assert!(old.editor.unwrap().contains(local.0, local.1));
+        assert!(old.orb.contains(local.0, local.1));
         let root = (old.bounds.x + local.0, old.bounds.y + local.1);
         hud.windows.server_time = Some(200);
         show(&mut hud, PillState::Paused);
-        let press = |time| UiInput::RootClick {
+        // The dot becomes a wider pill whose Resume lies under the pointer.
+        let new = hud.layout.as_ref().unwrap();
+        let resume = (root.0 - new.bounds.x, root.1 - new.bounds.y);
+        assert!(new.resume.unwrap().contains(resume.0, resume.1));
+        let press = |local, time| UiInput::RootClick {
             local,
             root,
             time,
             predates: false,
         };
-        hud.windows.inputs.push(press(150));
+        hud.windows.inputs.push(press(local, 150));
         hud.poll().unwrap();
         assert!(events.next().now_or_never().is_none());
-        hud.windows.inputs.push(press(201));
+        hud.windows.inputs.push(press(resume, 201));
         hud.poll().unwrap();
         assert_eq!(
             events.next().now_or_never().unwrap().unwrap().unwrap(),
@@ -1525,11 +1522,11 @@ async fn consecutive_presentations_preserve_displaced_stop_until_drained() {
     let mut hud = live_on(1920, 96);
     let mut events = hud.events.stream();
     hud.windows.server_time = Some(100);
-    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Editing);
     let old = hud.layout.as_ref().unwrap().bounds;
     hud.windows.dock.as_mut().unwrap().width = 1280;
     hud.windows.server_time = Some(200);
-    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Editing);
     hud.windows.server_time = Some(300);
     show(&mut hud, review_state());
     let new = hud.layout.as_ref().unwrap().bounds;
@@ -1563,7 +1560,7 @@ async fn two_displaced_docks_do_not_turn_intervening_editor_click_into_stop() {
     let mut hud = live_on(1280, 96);
     let mut events = hud.events.stream();
     hud.windows.server_time = Some(100);
-    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Editing);
     let first = hud.layout.as_ref().unwrap();
     let stop = (624, 38);
     assert!(first.stop.unwrap().contains(stop.0, stop.1));
@@ -1571,7 +1568,7 @@ async fn two_displaced_docks_do_not_turn_intervening_editor_click_into_stop() {
 
     hud.windows.dock.as_mut().unwrap().width = 1920;
     hud.windows.server_time = Some(200);
-    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Editing);
     let middle = hud.layout.as_ref().unwrap();
     let middle_bounds = middle.bounds;
     let middle_editor = middle.editor.unwrap();
@@ -1580,7 +1577,7 @@ async fn two_displaced_docks_do_not_turn_intervening_editor_click_into_stop() {
 
     hud.windows.dock.as_mut().unwrap().width = 1600;
     hud.windows.server_time = Some(300);
-    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Editing);
     let last = hud.layout.as_ref().unwrap();
     let current_stop_root = (last.bounds.x + stop.0, last.bounds.y + stop.1);
     let overlap_editor = (
@@ -1672,7 +1669,7 @@ fn stationary_stop_click_after_dpi_redock_but_before_marker_still_stops() {
     hud.windows.dock.as_mut().unwrap().height = 1080;
     let mut events = hud.events.stream();
     hud.windows.server_time = Some(100);
-    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Editing);
     let old_stop = hud.layout.as_ref().unwrap().stop.unwrap();
     let old_bounds = hud.layout.as_ref().unwrap().bounds;
     let stop_screen = (
@@ -1705,5 +1702,76 @@ fn stationary_stop_click_after_dpi_redock_but_before_marker_still_stops() {
     assert_eq!(
         events.next().now_or_never().unwrap().unwrap().unwrap(),
         OverlayEvent::StopClicked
+    );
+}
+
+#[test]
+fn a_working_hud_is_a_dot_and_a_click_on_it_opens_the_editor() {
+    let mut hud = live_on(1920, 96);
+    let mut events = hud.events.stream();
+    for state in [PillState::Ready, PillState::Running, PillState::Listening] {
+        show(&mut hud, state);
+        let l = hud.layout.as_ref().unwrap();
+        assert_eq!((l.bounds.width, l.bounds.height), (40, 40));
+        assert!(l.stop.is_none() && l.editor.is_none());
+    }
+    hud.windows.inputs.push(UiInput::Click(20, 20));
+    hud.poll().unwrap();
+    assert_eq!(
+        events.next().now_or_never().unwrap().unwrap().unwrap(),
+        OverlayEvent::BeginEdit
+    );
+    show(&mut hud, PillState::Editing);
+    let l = hud.layout.as_ref().unwrap();
+    assert!(l.stop.is_some() && l.editor.is_some());
+}
+
+#[test]
+fn a_paused_hud_offers_only_resume_and_stop() {
+    let mut hud = live_on(1920, 96);
+    show(&mut hud, PillState::Paused);
+    let l = hud.layout.as_ref().unwrap();
+    assert!(l.bounds.width < 240 && l.editor.is_none());
+    assert!(l.resume.unwrap().x >= l.orb.x + l.orb.width as i32);
+    assert!(l.stop.is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stopped_hud_leaves_the_screen_and_stays_away() {
+    let mut hud = live_hud();
+    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Terminated);
+    hud.poll().unwrap();
+    assert!(hud.mapped, "it says it stopped first");
+    tokio::time::advance(LINGER).await;
+    hud.poll().unwrap();
+    assert!(!hud.mapped);
+    // Neither a capture nor a second stop brings it back.
+    hud.request(Command::Hide).unwrap();
+    hud.request(Command::Restore).unwrap();
+    show(&mut hud, PillState::Terminated);
+    hud.poll().unwrap();
+    assert!(!hud.mapped);
+    show(&mut hud, PillState::Ready);
+    assert!(hud.mapped, "resuming shows it again");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_quiet_hud_appears_only_while_there_is_something_to_see() {
+    let mut hud = live_hud();
+    hud.options.quiet = true;
+    show(&mut hud, PillState::Ready);
+    assert!(!hud.mapped);
+    show(&mut hud, PillState::Running);
+    assert!(hud.mapped);
+    show(&mut hud, PillState::Ready);
+    tokio::time::advance(LINGER).await;
+    hud.poll().unwrap();
+    assert!(!hud.mapped);
+    let mut unused = live_hud();
+    show(&mut unused, PillState::Terminated);
+    assert!(
+        !unused.mapped,
+        "a session never seen does not announce its end"
     );
 }

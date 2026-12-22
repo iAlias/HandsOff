@@ -99,8 +99,14 @@ impl Request {
         }
     }
 
+    /// The body, without the instructions every chat request starts with.
     fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap()
+        let mut body: Value = serde_json::from_slice(&self.body).unwrap();
+        if body["messages"][0]["role"] == "system" {
+            let first = body["messages"].as_array_mut().unwrap().remove(0);
+            assert!(first["content"].as_str().unwrap().contains("open_url"));
+        }
+        body
     }
 
     async fn respond(self, mime: &str, data: &str) {
@@ -159,7 +165,7 @@ async fn deepseek_fast_uses_low_detail_and_replays_only_fast_messages() {
             .strip_prefix("data:image/jpeg;base64,")
             .unwrap();
         let image = image::load_from_memory(&STANDARD.decode(data).unwrap()).unwrap();
-        assert_eq!((image.width(), image.height()), (512, 256));
+        assert_eq!((image.width(), image.height()), (1024, 512));
         first
             .chat(&[json!({"content":"Up"}), json!({"content":" ↑"})], "stop")
             .await;
@@ -1455,7 +1461,12 @@ async fn deepseek_prunes_only_after_a_valid_reply_and_preserves_reasoning() {
             } else {
                 let mut invalid = chat_tool("bad", "annotate", r#"{"shapes":[]}"#);
                 invalid["reasoning_content"] = json!("discarded");
-                rejected.chat(&[invalid], "tool_calls").await;
+                rejected.chat(&[invalid.clone()], "tool_calls").await;
+                // The model may correct itself twice before the turn fails.
+                for _ in 0..2 {
+                    let again = Request::read(&listener).await;
+                    again.chat(&[invalid.clone()], "tool_calls").await;
+                }
             }
 
             let retry = Request::read(&listener).await;
@@ -1637,8 +1648,10 @@ async fn rejects_invalid_desktop_coordinates_and_zero_clicks_before_ready() {
         let listener = bind().await;
         let model = brain::build(&profile(&listener, "openai-compat"), None).unwrap();
         let server = tokio::spawn(async move {
-            let req = Request::read(&listener).await;
-            req.chat(&[json!({"tool_calls":[{"index":0,"id":"a","function":{"name":"click","arguments":args.to_string()}}]})],"tool_calls").await;
+            loop {
+                let req = Request::read(&listener).await;
+                req.chat(&[json!({"tool_calls":[{"index":0,"id":"a","function":{"name":"click","arguments":args.to_string()}}]})],"tool_calls").await;
+            }
         });
         let mut events = model.open(
             context(),
@@ -1648,7 +1661,7 @@ async fn rejects_invalid_desktop_coordinates_and_zero_clicks_before_ready() {
             events.try_next().await,
             Err(ModelError::Protocol(_))
         ));
-        server.await.unwrap();
+        server.abort();
     }
 }
 
@@ -1801,10 +1814,12 @@ async fn annotate_rejects_invalid_shape_batches() {
         let listener = bind().await;
         let model = brain::build(&profile(&listener, "openai-compat"), None).unwrap();
         let server = tokio::spawn(async move {
-            Request::read(&listener)
-                .await
-                .chat(&[chat_tool("draw", "annotate", &arguments)], "tool_calls")
-                .await;
+            loop {
+                Request::read(&listener)
+                    .await
+                    .chat(&[chat_tool("draw", "annotate", &arguments)], "tool_calls")
+                    .await;
+            }
         });
         let mut events = model.open(
             context(),
@@ -1815,7 +1830,7 @@ async fn annotate_rejects_invalid_shape_batches() {
             "{case}"
         );
         assert!(events.next().await.is_none(), "{case}");
-        server.await.unwrap();
+        server.abort();
     }
 }
 
@@ -2388,17 +2403,19 @@ async fn incomplete_ambiguous_or_conflicting_chat_calls_fail_before_any_action()
         let listener = bind().await;
         let model = brain::build(&profile(&listener, "openai-compat"), None).unwrap();
         let server = tokio::spawn(async move {
-            Request::read(&listener)
-                .await
-                .chat(&deltas, "tool_calls")
-                .await;
+            loop {
+                Request::read(&listener)
+                    .await
+                    .chat(&deltas, "tool_calls")
+                    .await;
+            }
         });
         let input = stream::iter([BrainInput::Text("go".into())]).boxed();
         assert!(matches!(
             model.open(context(), input).try_next().await,
             Err(ModelError::Protocol(_))
         ));
-        server.await.unwrap();
+        server.abort();
     }
 }
 
@@ -3235,4 +3252,61 @@ fn live_defers_tool_result_until_cancellation_behind_transcription_is_processed(
             None | Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)))
         ));
     });
+}
+
+#[tokio::test]
+async fn a_badly_written_call_goes_back_to_the_model_instead_of_ending_the_turn() {
+    for adapter in ["deepseek-chat", "openai-compat"] {
+        let listener = bind().await;
+        let model = brain::build(&profile(&listener, adapter), Some("test")).unwrap();
+        let server = tokio::spawn(async move {
+            let first = Request::read(&listener).await;
+            let raw: Value = serde_json::from_slice(&first.body).unwrap();
+            assert_eq!(raw["messages"][0]["role"], "system");
+            let bad = chat_tool("bad", "click", r#"{"target":{"label":"Save","x":1}}"#);
+            first.chat(&[bad], "tool_calls").await;
+            let second = Request::read(&listener).await;
+            let messages = second.json()["messages"].clone();
+            assert_eq!(messages[1]["tool_calls"][0]["id"], "bad");
+            assert_eq!(messages[2]["tool_call_id"], "bad");
+            assert!(messages[2]["content"].as_str().unwrap().contains("target"));
+            let good = chat_tool("good", "click", r#"{"target":{"x":0.25,"y":0.5}}"#);
+            second.chat(&[good], "tool_calls").await;
+        });
+        let mut out = model.open(
+            context(),
+            stream::iter([BrainInput::Text("click save".into())]).boxed(),
+        );
+        let event = out.try_next().await.unwrap().unwrap();
+        assert!(format!("{event:?}").contains("0.25"), "{event:?}");
+        server.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_local_transcriber_reports_words_and_never_noise() {
+    let listener = bind().await;
+    let mut p = profile(&listener, "whisper-server");
+    p.model = Some("whisper-1".into());
+    let stt = speech::build(&p, None).unwrap();
+    let server = tokio::spawn(async move {
+        for text in ["0.", "apri il browser"] {
+            let request = Request::read(&listener).await;
+            assert!(String::from_utf8_lossy(&request.body).contains("name=\"audio_ctx\""));
+            let body = json!({ "text": text }).to_string();
+            request.respond("application/json", &body).await;
+        }
+    });
+    let clip = [vec![0; 320], vec![1, 2, 1024], vec![0; 11_200]].concat();
+    let pcm = stream::iter([clip.clone(), clip]).chain(stream::pending());
+    let heard = stt.open(context(), pcm.boxed()).take(3);
+    assert_eq!(
+        heard.try_collect::<Vec<_>>().await.unwrap(),
+        [
+            SpeechEvent::SpeechStarted,
+            SpeechEvent::Final("apri il browser".into()),
+            SpeechEvent::SpeechEnded
+        ]
+    );
+    server.await.unwrap();
 }

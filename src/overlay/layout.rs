@@ -114,7 +114,7 @@ impl PillLayout {
             host,
             HudOptions {
                 top_offset,
-                scale: None,
+                ..Default::default()
             },
         )
     }
@@ -167,9 +167,14 @@ impl PillLayout {
     /// Stop stays on the same physical rectangle across active states at a
     /// fixed scale, while a DPI change rescales the whole frame together.
     pub(super) fn live(scene: &Scene, host: Rect, options: HudOptions) -> Self {
-        if scene.pill == PillState::Terminated {
-            return Self::with_options(scene, host, options);
-        }
+        // Only a question or an editor needs a bar. The rest of the time the
+        // HUD is a dot, or two buttons, that leaves the screen to the user.
+        let compact = match scene.pill {
+            PillState::Terminated => return Self::with_options(scene, host, options),
+            PillState::Ready | PillState::Listening | PillState::Running => Some((40, 40)),
+            PillState::Paused => Some((226, 48)),
+            PillState::Editing | PillState::Reviewing(_) => None,
+        };
         let requested = options
             .scale
             .filter(|s| s.is_finite())
@@ -179,9 +184,9 @@ impl PillLayout {
             .min(host.width as f32 / 280.)
             .min(host.height as f32 / 120.);
         let available = ((host.width as f32 / scale).floor() as u32).max(280);
-        let width = available.min(672);
-        let stacked = width < 600;
-        let height = if stacked { 120 } else { 76 };
+        let stacked = compact.is_none() && available < 600;
+        let (width, height) =
+            compact.unwrap_or((available.min(672), if stacked { 120 } else { 76 }));
         let scale = scale.min(host.height as f32 / height as f32);
         let px = |n: u32| (n as f32 * scale).round() as u32;
         let w = px(width).min(host.width);
@@ -197,6 +202,14 @@ impl PillLayout {
             height: h,
         };
         let mut logical = Self::logical(&scene.pill, width, height, stacked);
+        if compact.is_some() {
+            logical.editor = None;
+            logical.status.width = 0;
+            if scene.pill != PillState::Paused {
+                logical.stop = None;
+                logical.orb.x = 4;
+            }
+        }
         // Reserve the entire Stop column, including above stacked controls.
         if stacked {
             logical.status.width = width.saturating_sub(140);
@@ -511,6 +524,7 @@ mod tests {
                 let options = HudOptions {
                     top_offset: 76 + 18,
                     scale: Some(scale),
+                    quiet: false,
                 };
                 for pill in [
                     PillState::Running,
@@ -608,6 +622,7 @@ mod tests {
             HudOptions {
                 top_offset: u32::MAX,
                 scale: Some(1.),
+                quiet: false,
             },
         );
         assert_eq!(layout.bounds.width, 280);
@@ -636,6 +651,7 @@ mod tests {
             HudOptions {
                 top_offset: 0,
                 scale: Some(3.),
+                quiet: false,
             },
         );
         let b = layout.badge("Ctrl+A");

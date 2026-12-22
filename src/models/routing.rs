@@ -69,7 +69,7 @@ impl RoutingConfig {
             && !text_only
             && config.profiles.contains_key("fast")
         {
-            let mut stt = ProfileConfig::new("openai-transcribe");
+            let mut stt = ProfileConfig::new("whisper-server");
             stt.endpoint = Some(endpoint.into());
             stt.model = Some("whisper-1".into());
             config.profiles.insert("stt".into(), stt);
@@ -428,7 +428,7 @@ mod tests {
         assert_eq!(config.routing.speech, "stt");
         assert_eq!(config.routing.brain, "fast");
         let stt = config.profile("stt").unwrap();
-        assert_eq!(stt.adapter, "openai-transcribe");
+        assert_eq!(stt.adapter, "whisper-server");
         assert_eq!(stt.endpoint.as_deref(), Some(endpoint));
         validate(&stt).unwrap();
         // A loopback server needs no key, and never receives the OpenAI one.

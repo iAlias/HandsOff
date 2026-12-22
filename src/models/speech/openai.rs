@@ -21,6 +21,8 @@ const MIN_FLOOR: f32 = 160.0;
 const MAX_FLOOR: f32 = 512.0;
 const MAX_SAMPLES: usize = RATE * 30;
 const SILENCE: usize = RATE * 2 / 5;
+/// A whole sentence is worth waiting for when each one costs seconds to read.
+const PATIENT_SILENCE: usize = RATE * 7 / 10;
 
 fn stream_rejected(message: &str) -> bool {
     let status = message
@@ -34,6 +36,8 @@ pub(super) struct Transcriber {
     transport: Transport,
     model: String,
     streaming: Arc<AtomicBool>,
+    /// whisper.cpp: slow, and it hears words in noise.
+    local: bool,
 }
 
 impl Transcriber {
@@ -53,7 +57,15 @@ impl Transcriber {
             transport,
             streaming: Arc::new(AtomicBool::new(model != "whisper-1")),
             model,
+            local: false,
         })
+    }
+
+    /// For a whisper.cpp server. A sound interrupts nothing until it turns out
+    /// to be words, and each clip costs its own length instead of 30 seconds.
+    pub fn on_this_computer(mut self) -> Self {
+        self.local = true;
+        self
     }
 
     async fn transcribe(
@@ -71,7 +83,13 @@ impl Transcriber {
                     "content-type",
                     format!("multipart/form-data; boundary={boundary}"),
                 )
-                .body(multipart(&boundary, &self.model, pcm, stream));
+                .body(multipart(
+                    &boundary,
+                    &self.model,
+                    self.local.then(|| audio_context(pcm.len())),
+                    pcm,
+                    stream,
+                ));
             Records::send(request)
         };
         let (mut records, retried_without_streaming) = match send(try_stream).await {
@@ -93,6 +111,12 @@ impl Transcriber {
                     if retried_without_streaming {
                         self.streaming.store(false, Ordering::Relaxed);
                     }
+                    if self.local {
+                        if !is_speech(final_text) {
+                            return Ok(());
+                        }
+                        events.emit(SpeechEvent::SpeechStarted).await?;
+                    }
                     events.emit(SpeechEvent::Final(final_text.into())).await?;
                     return events.emit(SpeechEvent::SpeechEnded).await;
                 }
@@ -103,6 +127,34 @@ impl Transcriber {
             "Transcription ended without final text".into(),
         ))
     }
+}
+
+/// whisper reads 50 frames a second and pads every clip to 1500 of them. Ask
+/// for the clip and a second to spare: a command then takes a third of the time.
+fn audio_context(samples: usize) -> usize {
+    (samples.div_ceil(RATE / 50) + 64)
+        .next_multiple_of(64)
+        .clamp(256, 1500)
+}
+
+/// Whisper writes the credits of the films it was trained on, or a lone
+/// number, over a sound that is not speech.
+fn is_speech(text: &str) -> bool {
+    let text = text.trim().to_lowercase();
+    let words = text.trim_matches(|c: char| !c.is_alphanumeric());
+    text.chars().filter(|c| c.is_alphabetic()).count() > 1
+        && ![
+            "amara.org",
+            "qtss",
+            "sottotitoli a cura",
+            "sottotitoli creati",
+        ]
+        .iter()
+        .any(|credit| text.contains(credit))
+        && !matches!(
+            words,
+            "grazie" | "grazie a tutti" | "thank you" | "thanks for watching"
+        )
 }
 
 // Zero padding can share a block with a short clip. Keep it in the WAV
@@ -119,6 +171,7 @@ fn block_level(block: &[i16]) -> (f32, usize) {
 }
 
 struct VoiceGate {
+    silence: usize,
     floor: f32,
     pre_roll: VecDeque<i16>,
     pending_samples: usize,
@@ -128,8 +181,9 @@ struct VoiceGate {
 }
 
 impl VoiceGate {
-    fn new() -> Self {
+    fn new(silence: usize) -> Self {
         Self {
+            silence,
             floor: MIN_FLOOR,
             pre_roll: VecDeque::with_capacity(PRE_ROLL),
             pending_samples: 0,
@@ -174,11 +228,18 @@ impl VoiceGate {
     // Digital silence can complete a pause partway through a block. Finish
     // at that exact sample even if the microphone sends nothing more.
     fn completes_pause(&self, block: &[i16]) -> bool {
-        self.in_speech && self.quiet + block.len() == SILENCE && block.iter().all(|&s| s == 0)
+        self.in_speech && self.quiet + block.len() == self.silence && block.iter().all(|&s| s == 0)
     }
 }
 
 impl Transcriber {
+    async fn onset(&self, events: &Events<SpeechEvent>) -> Result<(), ModelError> {
+        if self.local {
+            return Ok(());
+        }
+        events.emit(SpeechEvent::SpeechStarted).await
+    }
+
     async fn process_block(
         &self,
         gate: &mut VoiceGate,
@@ -192,7 +253,7 @@ impl Transcriber {
                 return Ok(());
             }
             gate.samples.extend(gate.pre_roll.drain(..));
-            events.emit(SpeechEvent::SpeechStarted).await?;
+            self.onset(events).await?;
         }
         gate.samples.extend_from_slice(block);
         // Lower release threshold keeps quieter syllables in the same turn.
@@ -202,7 +263,7 @@ impl Transcriber {
             padding
         };
         // A full WAV leaves the gate and any partial pause intact.
-        gate.in_speech = gate.quiet < SILENCE;
+        gate.in_speech = gate.quiet < gate.silence;
         if !gate.in_speech || gate.samples.len() == MAX_SAMPLES {
             self.flush(gate, events).await?;
         }
@@ -227,7 +288,11 @@ impl Speech for Transcriber {
     fn open(&self, ctx: Ctx, mut pcm: Input<Pcm>) -> Output<SpeechEvent> {
         let client = self.clone();
         output(ctx, move |events| async move {
-            let mut gate = VoiceGate::new();
+            let mut gate = VoiceGate::new(if client.local {
+                PATIENT_SILENCE
+            } else {
+                SILENCE
+            });
             let mut block = Vec::with_capacity(BLOCK);
             while let Some(frame) = pcm.next().await {
                 tokio::task::consume_budget().await;
@@ -244,7 +309,7 @@ impl Speech for Transcriber {
             }
             if gate.isolated_burst() {
                 gate.samples.extend(gate.pre_roll.drain(..));
-                events.emit(SpeechEvent::SpeechStarted).await?;
+                client.onset(&events).await?;
             }
             client.flush(&mut gate, &events).await
         })
@@ -253,10 +318,19 @@ impl Speech for Transcriber {
 
 // The frozen reqwest feature set omits multipart. Each upload has a fresh
 // boundary, a model field, an optional stream field, and a little-endian PCM WAV.
-fn multipart(boundary: &str, model: &str, pcm: &[i16], stream: bool) -> Vec<u8> {
+fn multipart(
+    boundary: &str,
+    model: &str,
+    audio_ctx: Option<usize>,
+    pcm: &[i16],
+    stream: bool,
+) -> Vec<u8> {
     let field =
         |name: &str| format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"");
     let mut bytes = format!("{}\r\n\r\n{model}\r\n", field("model")).into_bytes();
+    if let Some(frames) = audio_ctx {
+        bytes.extend(format!("{}\r\n\r\n{frames}\r\n", field("audio_ctx")).bytes());
+    }
     if stream {
         bytes.extend(format!("{}\r\n\r\ntrue\r\n", field("stream")).bytes());
     }
@@ -288,7 +362,35 @@ fn multipart(boundary: &str, model: &str, pcm: &[i16], stream: bool) -> Vec<u8> 
 
 #[cfg(test)]
 mod tests {
-    use super::stream_rejected;
+    use super::{audio_context, is_speech, stream_rejected};
+
+    #[test]
+    fn a_local_clip_is_read_at_its_own_length() {
+        assert_eq!(audio_context(16_000), 256);
+        assert_eq!(audio_context(16_000 * 10), 576);
+        assert_eq!(audio_context(16_000 * 30), 1500);
+    }
+
+    #[test]
+    fn what_whisper_writes_over_noise_is_not_a_command() {
+        for noise in [
+            "",
+            " 0. ",
+            "...",
+            "Grazie.",
+            "Sottotitoli e revisione a cura di QTSS",
+        ] {
+            assert!(!is_speech(noise), "{noise}");
+        }
+        for words in [
+            "Sì.",
+            "Grazie, ora chiudi la scheda",
+            "attiva i sottotitoli",
+            "打开",
+        ] {
+            assert!(is_speech(words), "{words}");
+        }
+    }
 
     #[test]
     fn retry_only_recognized_http_statuses_with_or_without_details() {
