@@ -32,6 +32,7 @@ prima di agire valuta che cosa premerebbe davvero quel clic.
 - [Cosa aggiunge HandsOff](#cosa-aggiunge-handsoff)
 - [Installazione](#installazione)
 - [Avvio rapido](#avvio-rapido)
+- [Voce gratuita](#voce-gratuita)
 - [Come funziona](#come-funziona)
 - [Comandi istantanei](#comandi-istantanei)
 - [Sicurezza](#sicurezza)
@@ -60,6 +61,7 @@ ovunque.
 | **Dry run** | Vedi cosa verrebbe cliccato e scritto. Non viene inviato nulla. |
 | **Italiano** | Parole distruttive, comandi istantanei e `apri <url>`. |
 | **Finestra delle impostazioni** | Doppio clic su `handsoff.exe`: chiavi API, scrivere o parlare, Claude Code, tutto in una finestra. Niente terminale. |
+| **Voce gratuita** | Parli senza pagare Gemini: whisper.cpp trascrive sul tuo computer e DeepSeek capisce. Si scarica una volta, circa 200 MB. |
 | **Pallina di stato** | La luce sulla barra è una piccola sfera di colori in movimento: calda mentre ascolta, fredda mentre lavora, ferma quando aspetta. |
 
 I campi password non vengono mai letti: si raccolgono solo nomi, ruoli,
@@ -98,7 +100,8 @@ ferma.
 ## Avvio rapido
 
 **Su Windows, fai doppio clic su `handsoff.exe`.** Si apre una finestra dove incolli
-una chiave API, scegli se scrivere o parlare e, se vuoi, colleghi Claude Code.
+una chiave API e scegli come parlargli: scrivendo, a voce gratis su questo
+computer, o a voce con Gemini Live. Lì puoi anche collegare Claude Code.
 Non c'è niente da digitare in un terminale. **Avvia HandsOff** mostra poi la
 barra in alto sullo schermo: scrivi lì i comandi (o parla, in modalità voce).
 Chiudere la finestra termina la sessione.
@@ -137,7 +140,8 @@ Da terminale, su qualsiasi sistema:
    ```
 
 **"Paused — you have control" subito dopo che parli** ha due cause. Hai toccato
-il mouse o la tastiera, e la pausa è voluta: premi Resume. Oppure il modello ha
+il mouse o la tastiera mentre lavorava, e la pausa è voluta: premi Resume, perché
+fino ad allora il microfono è spento. Oppure il modello ha
 dato errore, e il motivo è scritto subito prima: `HTTP 401` o "check the API
 key" è una chiave che il fornitore rifiuta, "out of credit" è un account senza
 credito (Gemini Live e DeepSeek si pagano in anticipo). Nella finestra delle
@@ -148,6 +152,28 @@ Per scegliere un modello preciso, scarica
 [`handsoff.windows.toml`](handsoff.windows.toml), metti il suo id API in
 `model =` e avvia con
 `handsoff run --text-only --config handsoff.windows.toml`.
+
+## Voce gratuita
+
+**Parlo, gratis** nella finestra delle impostazioni richiede solo la chiave
+DeepSeek. La prima volta che premi Avvia scarica il server di whisper.cpp
+(9 MB, dalla sua release su GitHub) e il modello multilingue "small" (190 MB, da
+Hugging Face) in `~/.config/handsoff/voice`. Prima che giri qualcosa, entrambi
+vengono confrontati con uno SHA-256 scritto nel programma, e un file che non
+corrisponde viene cancellato. Il server ascolta solo su 127.0.0.1 e si ferma con
+la sessione, o con la finestra se questa si blocca. La tua voce resta sul
+computer: a DeepSeek arriva il testo, come per i comandi scritti.
+
+Ascolta la lingua di Windows, italiano o inglese. Per un'altra lingua, o per
+`auto`, scrivi `language = "es"` in `~/.config/handsoff/settings.toml`. Sulla CPU
+di un portatile un comando breve è pronto da uno a quattro secondi dopo che hai
+smesso di parlare, quindi più lentamente che con Gemini Live. Le risposte le
+legge ad alta voce la voce di Windows nella tua lingua, circa un secondo dopo che
+sono pronte. Il microfono è spento mentre la risposta suona e per mezzo secondo
+dopo, così HandsOff non scambia la propria voce per un comando.
+
+Da terminale, collega una sessione a qualsiasi trascrittore compatibile con
+OpenAI: `HANDSOFF_STT_ENDPOINT=http://127.0.0.1:8080/v1 handsoff run`.
 
 ## Come funziona
 
@@ -186,6 +212,7 @@ ricarica, seleziona tutto e cerca valgono solo con un browser in primo piano.
 | `cerca nella pagina` | `find` |
 | `pulisci lo schermo` | `clear screen` |
 | `apri https://…` | `open https://…` |
+| `apri il browser` (quello predefinito) | `open the browser` |
 
 ## Sicurezza
 
@@ -222,7 +249,10 @@ dry run: Left click x1 at (801, 504) on button “Salva”
 ```
 
 Del testo scritto si registra solo la lunghezza. Applicazioni e link non vengono
-aperti.
+aperti: il tentativo viene scritto e il modello sa che non si è aperto nulla. Con
+la finestra delle impostazioni, durante la prova la finestra resta visibile ed
+elenca cosa avrebbe fatto. **Se HandsOff ti capisce ma non apre niente, controlla
+che Prova non sia spuntata.**
 
 ## Uso dagli agenti di programmazione (MCP)
 
@@ -267,8 +297,10 @@ più.
 - "Collega a Claude Code" esegue per te `claude mcp add --scope user`. Serve il
   comando `claude` e viene registrato il percorso di questo `handsoff.exe`: se lo
   sposti, collega di nuovo.
-- La finestra è alta circa 620 pixel logici, quindi non entra in uno schermo
+- La finestra è alta circa 640 pixel logici, quindi non entra in uno schermo
   1080p scalato oltre il 150%.
+- La voce gratuita si attiva solo dalla finestra di Windows. Trascrive sulla
+  CPU, e in una stanza rumorosa o con un comando di una parola può capire male.
 - La pallina è piccola, come un'icona sulla barra. Non segue ancora il volume
   della voce.
 - Non è ancora stato provato su molti computer reali. I binari non sono firmati

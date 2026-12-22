@@ -199,7 +199,8 @@ impl Owner {
                 .pending
                 .as_ref()
                 .map(|review| review.prompt.deadline)
-                .or_else(|| self.dialogue.as_ref().map(|brain| brain.deadline));
+                .or_else(|| self.dialogue.as_ref().map(|brain| brain.deadline))
+                .filter(|_| !self.only_speaking());
             let backlogged = self.dialogue.as_ref().and_then(Dialogue::backlogged);
             let has_pending = self.pending.is_some();
             let can_request = self.job.is_none();
@@ -366,7 +367,7 @@ impl Owner {
             return;
         }
         // Physical events can queue while a local speech interruption drains.
-        let running = self.status.state == Running
+        let running = (self.status.state == Running && !self.only_speaking())
             || (self.status.state == Listening
                 && self.takeover_until.is_some_and(|until| event.at <= until));
         let takeover = match event.kind {

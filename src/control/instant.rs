@@ -30,10 +30,15 @@ pub(super) async fn execute(
             work.apply(before.observation_id, Primitive::Key { chord })
                 .await?
         }
-        Update::SemanticAction { intent, target, .. } if intent == "open_url" => {
+        Update::SemanticAction { intent, target, .. }
+            if intent == "open_url" || intent == "launch_app" =>
+        {
             let before = work.before().await?;
             let started_at = Instant::now();
-            if !work.desktop.dry_run() {
+            if work.desktop.dry_run() {
+                // No model waits for the answer: the printed line is enough.
+                let _ = native::rehearse(&intent, &target);
+            } else {
                 work.wait(native::launch(&intent, &target)).await?;
             }
             Receipt {
@@ -62,6 +67,13 @@ pub(super) fn parse(text: &str) -> Option<Update> {
         .any(|connector| lower.contains(connector))
     {
         return None;
+    }
+    if opens_browser(&lower) {
+        return Some(Update::SemanticAction {
+            intent: "launch_app".into(),
+            target: "browser".into(),
+            expected_effect: String::new(),
+        });
     }
     for verb in ["open ", "apri "] {
         if lower.starts_with(verb) {
@@ -121,6 +133,24 @@ pub(super) fn parse_browser(text: &str, active_window: Option<&WindowInfo>) -> O
     };
     let chord = keys.iter().map(|key| (*key).to_owned()).collect();
     Some(Update::Ready(Action::Key { chord }))
+}
+
+fn opens_browser(lower: &str) -> bool {
+    let words: Vec<_> = lower
+        .trim_end_matches(['.', '!'])
+        .split_ascii_whitespace()
+        .collect();
+    let [verb, rest @ ..] = words.as_slice() else {
+        return false;
+    };
+    let rest = match rest {
+        ["a" | "the" | "my" | "il" | "un" | "mio", rest @ ..] => rest,
+        rest => rest,
+    };
+    matches!(
+        *verb,
+        "open" | "launch" | "start" | "apri" | "aprimi" | "avvia"
+    ) && native::any_browser(&rest.join(" "))
 }
 
 fn open_url(target: &str) -> Option<Update> {
@@ -424,6 +454,32 @@ mod tests {
             parse_browser("seleziona tutto e cancella", Some(&firefox)),
             None
         );
+    }
+
+    #[test]
+    fn a_plain_request_for_the_browser_needs_no_model() {
+        for text in [
+            "Apri il browser.",
+            "apri un browser",
+            "Aprimi il browser!",
+            "avvia il browser web",
+            "open the browser",
+            "Open browser",
+        ] {
+            assert!(
+                matches!(parse(text), Some(Update::SemanticAction { intent, target, .. })
+                    if intent == "launch_app" && target == "browser"),
+                "{text}"
+            );
+        }
+        for text in [
+            "browser",
+            "apri tor browser",
+            "apri il browser e cerca gatti",
+            "chiudi il browser",
+        ] {
+            assert_eq!(parse(text), None, "{text}");
+        }
     }
 
     #[test]

@@ -9,7 +9,7 @@ use handsoff::{
     control::{Action, ResultMsg, Timings, Update},
     desktop::Receipt,
     models::{
-        BrainEvent, BrainInput, Ctx, ModelBundle,
+        BrainEvent, BrainInput, Ctx, ModelBundle, SpeechEvent,
         routing::{RoutingConfig, build_models},
     },
 };
@@ -116,6 +116,92 @@ async fn deepseek_fast_and_reasoning_tool_round_trip() {
             ms(start)
         );
     }
+}
+
+/// Sends only the sentence and the tool list: no screen, no window titles.
+#[tokio::test]
+#[ignore = "requires a live DeepSeek account"]
+async fn deepseek_opens_what_an_italian_sentence_asks_for() {
+    let models = models("adapter='deepseek-chat'");
+    for (sentence, wanted) in [
+        ("Apri un browser.", "browser"),
+        ("Aprimi il blocco note.", "note"),
+        ("Vai su wikipedia.org", "wikipedia.org"),
+    ] {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        tx.send(BrainInput::Text(sentence.into())).await.unwrap();
+        let start = Instant::now();
+        let mut output = models.brain.open(
+            context(),
+            stream::poll_fn(move |cx| rx.poll_recv(cx)).boxed(),
+        );
+        let mut said = String::new();
+        let opened = loop {
+            match output.try_next().await.unwrap() {
+                Some(BrainEvent::TextDelta(delta)) => said.push_str(&delta),
+                Some(BrainEvent::Update {
+                    update: Update::SemanticAction { intent, target, .. },
+                    ..
+                }) => break format!("{intent} {target}"),
+                other => panic!("{sentence}: said {said:?}, then {other:?}"),
+            }
+        };
+        println!(
+            "{sentence} -> {opened} ({:.0} ms), said {said:?}",
+            ms(start)
+        );
+        assert!(opened.to_lowercase().contains(wanted), "{opened}");
+    }
+}
+
+/// The free voice path: audio through the real adapter to a real whisper.cpp
+/// server. `whisper-server -m MODEL -l it --port 8080 --inference-path
+/// /v1/audio/transcriptions`, a 16 kHz mono WAV, then:
+/// `HANDSOFF_STT_ENDPOINT=http://127.0.0.1:8080/v1 HANDSOFF_STT_WAV=it.wav
+///  HANDSOFF_STT_EXPECT=impostazioni cargo test --test live_suite local_transcriber -- --ignored`
+#[tokio::test]
+#[ignore = "requires a transcriber server and a 16 kHz mono WAV file"]
+async fn a_local_transcriber_hears_a_spoken_command() {
+    let var = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("set {name}"));
+    let wav = std::fs::read(var("HANDSOFF_STT_WAV")).unwrap();
+    let expected = var("HANDSOFF_STT_EXPECT").to_lowercase();
+    let config = RoutingConfig::from_toml_str(&format!(
+        r#"
+        [routing]
+        speech = "stt"
+        brain = "disabled"
+        motor = "direct"
+        verify = "os"
+        [profiles.stt]
+        adapter = "openai-transcribe"
+        model = "whisper-1"
+        endpoint = "{}""#,
+        var("HANDSOFF_STT_ENDPOINT")
+    ))
+    .unwrap();
+    let models = build_models(&config).unwrap();
+    // 16-bit little-endian samples after the "data" chunk header, then a second
+    // of silence: the pause is what ends an utterance.
+    let start = wav.windows(4).position(|w| w == b"data").unwrap() + 8;
+    let samples: Vec<i16> = wav[start..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .chain(std::iter::repeat_n(0, 16_000))
+        .collect();
+    let blocks: Vec<Vec<i16>> = samples.chunks(320).map(<[i16]>::to_vec).collect();
+    let mut events = models.speech.open(context(), stream::iter(blocks).boxed());
+    let mut heard = None;
+    while let Some(event) = events.try_next().await.unwrap() {
+        if let SpeechEvent::Final(text) = event {
+            heard = Some(text);
+            break;
+        }
+    }
+    let heard = heard.expect("the transcriber never produced a final text");
+    println!("heard: {heard:?}");
+    assert!(heard.to_lowercase().contains(&expected), "heard {heard:?}");
 }
 
 #[tokio::test]

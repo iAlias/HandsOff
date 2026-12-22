@@ -577,6 +577,16 @@ impl Owner {
         }
     }
 
+    /// The model is done and its reply is still sounding: no time limit applies,
+    /// and there is nothing to take the mouse back from.
+    pub(super) fn only_speaking(&self) -> bool {
+        self.dialogue
+            .as_ref()
+            .is_some_and(|brain| brain.finishing && brain.idle())
+            && self.job.is_none()
+            && self.pending.is_none()
+    }
+
     pub(super) fn draining_audio(&self) -> bool {
         self.dialogue
             .as_ref()
@@ -640,6 +650,7 @@ impl Owner {
             return;
         }
         let duplex = self.models.capabilities.brain_audio_input;
+        let mut echo_until = Instant::now();
         let events = self.events.clone();
         let pcm = audio
             .capture_16k()
@@ -652,7 +663,12 @@ impl Owner {
             .take_while(|chunk| futures::future::ready(chunk.is_ok()))
             .filter_map(move |chunk| {
                 // A duplex adapter distinguishes speaker echo from near-end speech.
-                futures::future::ready(chunk.ok().filter(|_| duplex || !audio.is_playing()))
+                // Without one, the room still echoes for a moment after playback.
+                let now = Instant::now();
+                if !duplex && audio.is_playing() {
+                    echo_until = now + ECHO_TAIL;
+                }
+                futures::future::ready(chunk.ok().filter(|_| duplex || now >= echo_until))
             })
             .boxed();
         let ctx = self.context(CancellationToken::new());
@@ -685,6 +701,9 @@ impl Owner {
                 if text.trim().is_empty() {
                     return;
                 }
+                let _ = self
+                    .events
+                    .send(SessionEvent::Heard(text.trim().to_owned()));
                 if self.status.state == Running
                     || (self.desktop.capabilities().capture && instant::parse(&text).is_some())
                 {
@@ -759,6 +778,8 @@ impl Owner {
         self.prepare_brain(prompt, None);
     }
 }
+
+const ECHO_TAIL: Duration = Duration::from_millis(500);
 
 /// Measure 10 ms windows across capture packets. Keep 300 ms of pre-roll and
 /// the entire candidate, including brief dips between voiced syllables.

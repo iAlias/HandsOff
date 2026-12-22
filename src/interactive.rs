@@ -80,6 +80,7 @@ pub async fn run(control: &ControlHandle, prompt: Option<String>) -> Result<(), 
                     stdout.flush()?;
                     writing = true;
                 }
+                SessionEvent::Heard(text) => eprintln!("Heard: {text}"),
                 SessionEvent::Error(reason) => {
                     eprintln!("{reason}");
                     failed = true;

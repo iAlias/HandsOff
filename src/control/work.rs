@@ -241,9 +241,10 @@ impl Work {
                         }));
                     }
                     name @ ("open_url" | "launch_app" | "focus_window") => {
-                        if !self.desktop.dry_run() {
-                            self.wait(native::launch(name, &target)).await?;
+                        if self.desktop.dry_run() {
+                            return Ok(native::rehearse(name, &target));
                         }
+                        self.wait(native::launch(name, &target)).await?;
                         if name == "focus_window" {
                             predicate = Some(OsPredicate::WindowTitleContains(target));
                         }

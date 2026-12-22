@@ -19,7 +19,37 @@ pub(super) fn focused(observation: &Observation, target: &str) -> bool {
     })
 }
 
+/// A browser by kind, not by name. Looked up as a name it finds "Tor Browser".
+pub(super) fn any_browser(target: &str) -> bool {
+    [
+        "browser",
+        "web browser",
+        "browser web",
+        "default browser",
+        "browser predefinito",
+        "internet browser",
+    ]
+    .iter()
+    .any(|name| target.trim().eq_ignore_ascii_case(name))
+}
+
+/// A dry run opens nothing, and says so to the user and to the model.
+pub(super) fn rehearse(intent: &str, target: &str) -> ResultMsg {
+    eprintln!("dry run: {intent} {target}");
+    ResultMsg::Failed(
+        "Dry run: nothing was opened. Do not try another way. Tell the user, in their \
+         language, that dry run is on and what would have been opened."
+            .into(),
+    )
+}
+
 pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlError> {
+    // The system opens a page in the default browser, whichever it is.
+    let (intent, target) = if intent == "launch_app" && any_browser(target) {
+        ("open_url", "https://www.google.com/")
+    } else {
+        (intent, target)
+    };
     let mut command = launcher(intent, target)?;
     let status = command
         .stdin(Stdio::null())
@@ -115,8 +145,9 @@ fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
                  exit 1",
             ]);
         } else {
-            command = Command::new("explorer.exe");
-            command.arg(target);
+            // explorer.exe opens it too, but always exits with 1.
+            command = Command::new("rundll32.exe");
+            command.args(["url.dll,FileProtocolHandler", target]);
         }
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -183,7 +214,7 @@ mod tests {
         );
 
         let url = launcher("open_url", "https://example.org").unwrap();
-        assert_eq!(url.as_std().get_program(), "explorer.exe");
+        assert_eq!(url.as_std().get_program(), "rundll32.exe");
     }
 
     #[test]

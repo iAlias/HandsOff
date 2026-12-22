@@ -8,6 +8,7 @@ pub(super) mod media;
 mod ollama;
 mod openai_compat;
 mod responses;
+pub mod spoken;
 pub(super) mod tools;
 pub(super) mod transport;
 

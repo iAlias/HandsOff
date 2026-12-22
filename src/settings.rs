@@ -22,10 +22,46 @@ const ENV_FILE: &str = "env";
 pub struct Settings {
     /// Speak to it (voice and screen) instead of typing commands.
     pub voice: bool,
+    /// Who listens when `voice` is on.
+    pub engine: Engine,
+    /// Language spoken to the free engine: `it`, `en`..., or `auto`. Empty
+    /// follows the system. Short commands are heard better in a fixed language.
+    pub language: String,
     /// Show what would be clicked and typed, and send nothing.
     pub dry_run: bool,
     /// Optional TOML file with model routes, for any model but the two built in.
     pub config: String,
+}
+
+/// Who turns the voice into commands.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Engine {
+    /// Whisper on this computer, free. DeepSeek understands the text.
+    #[default]
+    Local,
+    /// Gemini Live, which listens and answers aloud. Google bills for it.
+    Gemini,
+}
+
+/// A session writes on its error output both what it is doing and what went
+/// wrong. Only the second is worth bringing a minimized window back for.
+pub fn is_problem(line: &str) -> bool {
+    use crate::ui_copy::*;
+    let status = [
+        STATUS_READY,
+        STATUS_LISTENING,
+        STATUS_RUNNING,
+        STATUS_PAUSED,
+        STATUS_EDITING,
+        STATUS_REVIEWING,
+        STATUS_TERMINATED,
+    ];
+    !(status.contains(&line)
+        || line.starts_with("Dry run:")
+        || line.starts_with("dry run:")
+        || line.starts_with("Heard:")
+        || line.starts_with("Type a command,"))
 }
 
 /// Something that must be fixed before a session can start.
@@ -33,7 +69,9 @@ pub struct Settings {
 pub enum Problem {
     /// Typed commands need DeepSeek or Gemini, and have neither.
     NeedsKey,
-    /// Voice needs Gemini.
+    /// The free voice is understood by DeepSeek.
+    NeedsDeepseek,
+    /// Gemini Live needs Gemini.
     NeedsGemini,
 }
 
@@ -77,6 +115,20 @@ impl Settings {
         args
     }
 
+    /// Whether this session listens through the free engine on this computer.
+    /// A configuration file picks its own speech route instead.
+    pub fn local_voice(&self) -> bool {
+        self.voice && self.engine == Engine::Local && self.config().is_none()
+    }
+
+    /// The language to tell the free engine: the one chosen, else the system's.
+    pub fn spoken_language(&self, system: &str) -> String {
+        match self.language.trim() {
+            "" => system.to_owned(),
+            chosen => chosen.to_owned(),
+        }
+    }
+
     /// What is missing for a session. A configuration file chooses its own
     /// models, and says what it needs when it is loaded. Typed commands use
     /// DeepSeek, and fall back to Gemini when that is the only key there is.
@@ -84,9 +136,10 @@ impl Settings {
         if self.config().is_some() {
             return None;
         }
-        match (self.voice, deepseek, gemini) {
-            (true, _, false) => Some(Problem::NeedsGemini),
-            (false, false, false) => Some(Problem::NeedsKey),
+        match (self.voice, self.engine) {
+            (true, Engine::Gemini) if !gemini => Some(Problem::NeedsGemini),
+            (true, Engine::Local) if !deepseek => Some(Problem::NeedsDeepseek),
+            (false, _) if !deepseek && !gemini => Some(Problem::NeedsKey),
             _ => None,
         }
     }
@@ -215,6 +268,31 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_real_problem_brings_the_window_back() {
+        // What `handsoff run` writes on its error output as it goes.
+        for line in [
+            "Dry run: nothing will be clicked, typed or opened.",
+            "Type a command, /resume or quit. Double-Esc to stop.",
+            "Listening",
+            "Running",
+            "Paused — you have control",
+            "Confirm action?",
+            "Stopped",
+            "dry run: launch_app browser",
+            "Heard: Apri un browser.",
+        ] {
+            assert!(!is_problem(line), "{line}");
+        }
+        for line in [
+            "HTTP 401: the provider rejected the key, check the API key",
+            "Microphone stopped. no device",
+            "Running out of credit",
+        ] {
+            assert!(is_problem(line), "{line}");
+        }
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir =
             std::env::temp_dir().join(format!("handsoff-settings-{name}-{}", std::process::id()));
@@ -228,6 +306,8 @@ mod tests {
         assert_eq!(Settings::load(&dir), Settings::default());
         let chosen = Settings {
             voice: true,
+            engine: Engine::Gemini,
+            language: "it".into(),
             dry_run: true,
             config: r"C:\Users\me\routes.toml".into(),
         };
@@ -268,7 +348,12 @@ mod tests {
     #[test]
     fn a_session_waits_for_the_key_it_needs() {
         let typing = Settings::default();
-        let voice = Settings {
+        let paid_voice = Settings {
+            voice: true,
+            engine: Engine::Gemini,
+            ..Settings::default()
+        };
+        let free_voice = Settings {
             voice: true,
             ..Settings::default()
         };
@@ -276,8 +361,14 @@ mod tests {
         assert_eq!(typing.problem(false, false), Some(Problem::NeedsKey));
         assert_eq!(typing.problem(false, true), None);
         assert_eq!(typing.problem(true, false), None);
-        assert_eq!(voice.problem(true, false), Some(Problem::NeedsGemini));
-        assert_eq!(voice.problem(false, true), None);
+        assert_eq!(paid_voice.problem(true, false), Some(Problem::NeedsGemini));
+        assert_eq!(paid_voice.problem(false, true), None);
+        // The free voice is understood by DeepSeek and never touches Gemini.
+        assert_eq!(
+            free_voice.problem(false, true),
+            Some(Problem::NeedsDeepseek)
+        );
+        assert_eq!(free_voice.problem(true, false), None);
         let routed = Settings {
             config: "routes.toml".into(),
             ..typing
@@ -287,6 +378,47 @@ mod tests {
             None,
             "a config file picks its own models"
         );
+    }
+
+    #[test]
+    fn free_voice_is_the_default_and_only_a_plain_voice_session_uses_it() {
+        let voice = Settings {
+            voice: true,
+            ..Settings::default()
+        };
+        assert_eq!(voice.engine, Engine::Local);
+        assert!(voice.local_voice());
+        assert!(
+            !Settings::default().local_voice(),
+            "typing needs no transcriber"
+        );
+        let paid = Settings {
+            engine: Engine::Gemini,
+            ..voice.clone()
+        };
+        assert!(!paid.local_voice());
+        let routed = Settings {
+            config: "routes.toml".into(),
+            ..voice.clone()
+        };
+        assert!(
+            !routed.local_voice(),
+            "a config file picks its own speech route"
+        );
+        // An old settings file has no engine: it reads as the free one.
+        let old: Settings = toml::from_str("voice = true\n").unwrap();
+        assert!(old.local_voice());
+    }
+
+    #[test]
+    fn the_spoken_language_follows_the_system_unless_one_is_chosen() {
+        let follows = Settings::default();
+        assert_eq!(follows.spoken_language("it"), "it");
+        let chosen = Settings {
+            language: " en ".into(),
+            ..Settings::default()
+        };
+        assert_eq!(chosen.spoken_language("it"), "en");
     }
 
     #[test]
