@@ -224,8 +224,9 @@ flowchart LR
 
 Vengono eseguiti in locale, senza chiamare un modello. Schede, cronologia,
 ricarica, seleziona tutto, cerca, inizio e fondo pagina e schermo intero valgono
-solo con un browser in primo piano. Le frasi italiane vengono riconosciute anche se
-sentite un po' male: "Scorin basso" è `scorri in basso`.
+solo con un browser in primo piano (Edge, Chrome, Firefox, Brave, Opera,
+Vivaldi). Le frasi italiane vengono riconosciute anche se sentite un po' male:
+"Scorin basso" è `scorri in basso`.
 
 | Italiano | English |
 |---|---|

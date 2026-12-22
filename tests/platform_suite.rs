@@ -131,6 +131,21 @@ async fn cropped_observation_keeps_original_bounds_and_expires_on_dpi_change() {
     ));
 }
 
+/// Edge is told from other programs by its title, on Windows, and writes
+/// "Microsoft Edge" with an invisible space inside.
+#[tokio::test]
+async fn invisible_spaces_are_left_out_of_a_title() {
+    let desktop = FakeDesktop::new();
+    desktop.set_active_window(Some(WindowInfo {
+        id: "1".into(),
+        title: "Inbox - Microsoft\u{200b} Edge".into(),
+        app: Some("Chrome_WidgetWin_1".into()),
+        bounds: None,
+    }));
+    let seen = desktop.observe(CaptureRequest::default()).await.unwrap();
+    assert_eq!(seen.active_window.unwrap().title, "Inbox - Microsoft Edge");
+}
+
 #[tokio::test]
 async fn observation_ring_is_bounded_and_rejects_evicted_actions() {
     let d = FakeDesktop::with_monitors(displays()).unwrap();

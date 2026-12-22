@@ -213,9 +213,9 @@ flowchart LR
 ## Instant commands
 
 These run locally, without calling a model. Tabs, history, reload, select all,
-find, top and bottom of the page and full screen act only when a browser is focused.
-The Italian phrases are recognized even when heard a little wrong: "Scorin basso" is
-`scorri in basso`.
+find, top and bottom of the page and full screen act only when a browser is
+focused (Edge, Chrome, Firefox, Brave, Opera, Vivaldi). The Italian phrases are
+recognized even when heard a little wrong: "Scorin basso" is `scorri in basso`.
 
 | English | Italiano |
 |---|---|
