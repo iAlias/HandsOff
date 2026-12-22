@@ -1405,7 +1405,7 @@ async fn changed_review_id_rearms_confirm_but_repainting_same_review_does_not() 
 async fn queued_editor_click_cannot_cancel_a_new_review() {
     let mut hud = live_on(1920, 96);
     let mut events = hud.events.stream();
-    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Editing);
     let local = (530, 38);
     let old = hud.layout.as_ref().unwrap();
     assert!(old.editor.unwrap().contains(local.0, local.1));
@@ -1488,22 +1488,26 @@ fn stale_editor_click_does_not_resume_newly_paused_session() {
         let mut events = hud.events.stream();
         hud.windows.server_time = Some(100);
         show(&mut hud, state);
-        let local = (530, 38);
+        let local = (20, 20);
         let old = hud.layout.as_ref().unwrap();
-        assert!(old.editor.unwrap().contains(local.0, local.1));
+        assert!(old.orb.contains(local.0, local.1));
         let root = (old.bounds.x + local.0, old.bounds.y + local.1);
         hud.windows.server_time = Some(200);
         show(&mut hud, PillState::Paused);
-        let press = |time| UiInput::RootClick {
+        // The dot becomes a wider pill whose Resume lies under the pointer.
+        let new = hud.layout.as_ref().unwrap();
+        let resume = (root.0 - new.bounds.x, root.1 - new.bounds.y);
+        assert!(new.resume.unwrap().contains(resume.0, resume.1));
+        let press = |local, time| UiInput::RootClick {
             local,
             root,
             time,
             predates: false,
         };
-        hud.windows.inputs.push(press(150));
+        hud.windows.inputs.push(press(local, 150));
         hud.poll().unwrap();
         assert!(events.next().now_or_never().is_none());
-        hud.windows.inputs.push(press(201));
+        hud.windows.inputs.push(press(resume, 201));
         hud.poll().unwrap();
         assert_eq!(
             events.next().now_or_never().unwrap().unwrap().unwrap(),
@@ -1518,11 +1522,11 @@ async fn consecutive_presentations_preserve_displaced_stop_until_drained() {
     let mut hud = live_on(1920, 96);
     let mut events = hud.events.stream();
     hud.windows.server_time = Some(100);
-    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Editing);
     let old = hud.layout.as_ref().unwrap().bounds;
     hud.windows.dock.as_mut().unwrap().width = 1280;
     hud.windows.server_time = Some(200);
-    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Editing);
     hud.windows.server_time = Some(300);
     show(&mut hud, review_state());
     let new = hud.layout.as_ref().unwrap().bounds;
@@ -1556,7 +1560,7 @@ async fn two_displaced_docks_do_not_turn_intervening_editor_click_into_stop() {
     let mut hud = live_on(1280, 96);
     let mut events = hud.events.stream();
     hud.windows.server_time = Some(100);
-    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Editing);
     let first = hud.layout.as_ref().unwrap();
     let stop = (624, 38);
     assert!(first.stop.unwrap().contains(stop.0, stop.1));
@@ -1564,7 +1568,7 @@ async fn two_displaced_docks_do_not_turn_intervening_editor_click_into_stop() {
 
     hud.windows.dock.as_mut().unwrap().width = 1920;
     hud.windows.server_time = Some(200);
-    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Editing);
     let middle = hud.layout.as_ref().unwrap();
     let middle_bounds = middle.bounds;
     let middle_editor = middle.editor.unwrap();
@@ -1573,7 +1577,7 @@ async fn two_displaced_docks_do_not_turn_intervening_editor_click_into_stop() {
 
     hud.windows.dock.as_mut().unwrap().width = 1600;
     hud.windows.server_time = Some(300);
-    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Editing);
     let last = hud.layout.as_ref().unwrap();
     let current_stop_root = (last.bounds.x + stop.0, last.bounds.y + stop.1);
     let overlap_editor = (
@@ -1665,7 +1669,7 @@ fn stationary_stop_click_after_dpi_redock_but_before_marker_still_stops() {
     hud.windows.dock.as_mut().unwrap().height = 1080;
     let mut events = hud.events.stream();
     hud.windows.server_time = Some(100);
-    show(&mut hud, PillState::Running);
+    show(&mut hud, PillState::Editing);
     let old_stop = hud.layout.as_ref().unwrap().stop.unwrap();
     let old_bounds = hud.layout.as_ref().unwrap().bounds;
     let stop_screen = (
