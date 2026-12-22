@@ -127,6 +127,19 @@ async fn deepseek_opens_what_an_italian_sentence_asks_for() {
         ("Apri un browser.", "browser"),
         ("Aprimi il blocco note.", "note"),
         ("Vai su wikipedia.org", "wikipedia.org"),
+        // As whisper really wrote them.
+        (
+            "Ok, adesso vai su il fatto quotidiano.it",
+            "https://www.ilfattoquotidiano.it",
+        ),
+        ("la repubblica punto it", "repubblica.it"),
+        ("Vai su cognere.it", "corriere.it"),
+        ("Vai sulla gazetta dello sport.it.", "gazzetta.it"),
+        ("Apri fatto cotidiano punto it", "ilfattoquotidiano.it"),
+        ("Vai su digitstudio.it", "digitstudio.it"),
+        ("Ho il browser davanti, mettilo a schermo intero.", "f11"),
+        // A fragment: to be asked about, not acted on.
+        ("Ma è che non so che parla, so che da...", ""),
     ] {
         let (tx, mut rx) = tokio::sync::mpsc::channel(2);
         tx.send(BrainInput::Text(sentence.into())).await.unwrap();
@@ -139,10 +152,8 @@ async fn deepseek_opens_what_an_italian_sentence_asks_for() {
         let opened = loop {
             match output.try_next().await.unwrap() {
                 Some(BrainEvent::TextDelta(delta)) => said.push_str(&delta),
-                Some(BrainEvent::Update {
-                    update: Update::SemanticAction { intent, target, .. },
-                    ..
-                }) => break format!("{intent} {target}"),
+                Some(BrainEvent::Update { update, .. }) => break format!("{update:?}"),
+                Some(BrainEvent::Finished) if wanted.is_empty() => break String::new(),
                 other => panic!("{sentence}: said {said:?}, then {other:?}"),
             }
         };
@@ -150,7 +161,11 @@ async fn deepseek_opens_what_an_italian_sentence_asks_for() {
             "{sentence} -> {opened} ({:.0} ms), said {said:?}",
             ms(start)
         );
-        assert!(opened.to_lowercase().contains(wanted), "{opened}");
+        assert!(!said.contains("you"), "answered in English: {said}");
+        assert!(
+            opened.to_lowercase().contains(wanted) && opened.is_empty() == wanted.is_empty(),
+            "{opened}"
+        );
     }
 }
 
@@ -173,7 +188,7 @@ async fn a_local_transcriber_hears_a_spoken_command() {
         motor = "direct"
         verify = "os"
         [profiles.stt]
-        adapter = "openai-transcribe"
+        adapter = "whisper-server"
         model = "whisper-1"
         endpoint = "{}""#,
         var("HANDSOFF_STT_ENDPOINT")

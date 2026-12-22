@@ -144,6 +144,7 @@ impl Cli {
         overlay::HudOptions {
             top_offset: self.hud_top_offset,
             scale: self.hud_scale,
+            quiet: matches!(self.command, Command::Mcp { .. }),
         }
     }
 

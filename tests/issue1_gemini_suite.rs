@@ -271,7 +271,7 @@ async fn live_only_counts_consecutive_bad_calls_and_reports_even_the_last_error(
     let mut live = Live::open().await;
     live.rejected("key", json!({"chord":"Alt+F4"}), "array")
         .await;
-    live.rejected("click", json!({"target":{"x":0,"y":1}}), "point")
+    live.rejected("click", json!({"target":{"label":"Save"}}), "point")
         .await;
     assert_eq!(
         live.accepted("key", json!({"chord":["Alt","F4"]}), 1).await,

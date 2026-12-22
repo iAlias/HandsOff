@@ -129,6 +129,13 @@ pub(super) fn parse_browser(text: &str, active_window: Option<&WindowInfo>) -> O
             }
         }
         "find" | "查找" | "页内查找" => &[modifier, "f"],
+        "full screen" | "exit full screen" => {
+            if mac {
+                &["Ctrl", "Cmd", "f"]
+            } else {
+                &["F11"]
+            }
+        }
         _ => return None,
     };
     let chord = keys.iter().map(|key| (*key).to_owned()).collect();
@@ -180,6 +187,18 @@ fn english(phrase: &str) -> &str {
         "indietro" | "torna indietro" => "back",
         "avanti" | "vai avanti" => "forward",
         "cerca nella pagina" => "find",
+        "fullscreen"
+        | "go full screen"
+        | "schermo intero"
+        | "a schermo intero"
+        | "metti a schermo intero"
+        | "mettilo a schermo intero"
+        | "metti schermo intero"
+        | "a tutto schermo"
+        | "metti a tutto schermo" => "full screen",
+        "esci da schermo intero" | "esci dallo schermo intero" | "togli lo schermo intero" => {
+            "exit full screen"
+        }
         other => other,
     }
 }
@@ -437,6 +456,8 @@ mod tests {
             ("indietro", "back"),
             ("avanti", "forward"),
             ("cerca nella pagina", "find"),
+            ("Metti a schermo intero.", "full screen"),
+            ("esci dallo schermo intero", "exit full screen"),
         ] {
             assert!(
                 parse_browser(english, Some(&firefox)).is_some(),
