@@ -701,6 +701,9 @@ impl Owner {
                 if text.trim().is_empty() {
                     return;
                 }
+                let _ = self
+                    .events
+                    .send(SessionEvent::Heard(text.trim().to_owned()));
                 if self.status.state == Running
                     || (self.desktop.capabilities().capture && instant::parse(&text).is_some())
                 {

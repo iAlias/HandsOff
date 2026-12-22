@@ -118,6 +118,42 @@ async fn deepseek_fast_and_reasoning_tool_round_trip() {
     }
 }
 
+/// Sends only the sentence and the tool list: no screen, no window titles.
+#[tokio::test]
+#[ignore = "requires a live DeepSeek account"]
+async fn deepseek_opens_what_an_italian_sentence_asks_for() {
+    let models = models("adapter='deepseek-chat'");
+    for (sentence, wanted) in [
+        ("Apri un browser.", "browser"),
+        ("Aprimi il blocco note.", "note"),
+        ("Vai su wikipedia.org", "wikipedia.org"),
+    ] {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        tx.send(BrainInput::Text(sentence.into())).await.unwrap();
+        let start = Instant::now();
+        let mut output = models.brain.open(
+            context(),
+            stream::poll_fn(move |cx| rx.poll_recv(cx)).boxed(),
+        );
+        let mut said = String::new();
+        let opened = loop {
+            match output.try_next().await.unwrap() {
+                Some(BrainEvent::TextDelta(delta)) => said.push_str(&delta),
+                Some(BrainEvent::Update {
+                    update: Update::SemanticAction { intent, target, .. },
+                    ..
+                }) => break format!("{intent} {target}"),
+                other => panic!("{sentence}: said {said:?}, then {other:?}"),
+            }
+        };
+        println!(
+            "{sentence} -> {opened} ({:.0} ms), said {said:?}",
+            ms(start)
+        );
+        assert!(opened.to_lowercase().contains(wanted), "{opened}");
+    }
+}
+
 /// The free voice path: audio through the real adapter to a real whisper.cpp
 /// server. `whisper-server -m MODEL -l it --port 8080 --inference-path
 /// /v1/audio/transcriptions`, a 16 kHz mono WAV, then:

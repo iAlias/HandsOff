@@ -57,7 +57,11 @@ pub fn is_problem(line: &str) -> bool {
         STATUS_REVIEWING,
         STATUS_TERMINATED,
     ];
-    !(status.contains(&line) || line.starts_with("Dry run:") || line.starts_with("Type a command,"))
+    !(status.contains(&line)
+        || line.starts_with("Dry run:")
+        || line.starts_with("dry run:")
+        || line.starts_with("Heard:")
+        || line.starts_with("Type a command,"))
 }
 
 /// Something that must be fixed before a session can start.
@@ -275,6 +279,8 @@ mod tests {
             "Paused — you have control",
             "Confirm action?",
             "Stopped",
+            "dry run: launch_app browser",
+            "Heard: Apri un browser.",
         ] {
             assert!(!is_problem(line), "{line}");
         }

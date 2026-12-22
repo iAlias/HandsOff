@@ -254,6 +254,8 @@ fn server_args(engine: &Engine, language: &str, port: u16, threads: usize) -> Ve
         "/v1/audio/transcriptions".into(),
         "-t".into(),
         threads.to_string(),
+        // Noise is not transcribed as "[BLANK_AUDIO]" or "(musica)".
+        "--suppress-nst".into(),
     ]
 }
 

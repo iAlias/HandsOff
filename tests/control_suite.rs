@@ -4847,13 +4847,21 @@ async fn a_number_whose_control_moved_or_never_existed_is_refused() {
 async fn a_dry_run_sends_no_input_and_launches_nothing() {
     let io = Arc::new(Harness::default());
     let control = io.start_on(Arc::new(DryRun::new(io.clone()))).await;
-    for update in [
-        click(on_screen(50, 40)),
-        // Without the dry run this fails: no such application exists.
+    let result = submit(&control, click(on_screen(50, 40))).await.unwrap();
+    assert!(matches!(result, ResultMsg::Executed { .. }), "{result:?}");
+    // The model must not report an opened app, and the next steps would act on
+    // the wrong window: it is told that nothing opened, and why.
+    let result = submit(
+        &control,
         semantic("launch_app", "handsoff-test-no-such-application"),
-    ] {
-        let result = submit(&control, update).await.unwrap();
-        assert!(matches!(result, ResultMsg::Executed { .. }), "{result:?}");
-    }
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(&result, ResultMsg::Failed(reason) if reason.starts_with("Dry run")),
+        "{result:?}"
+    );
+    // The same request as an instant command has no model to inform.
+    control.command("Apri un browser.".into()).await.unwrap();
     assert!(io.applied.lock().unwrap().is_empty());
 }

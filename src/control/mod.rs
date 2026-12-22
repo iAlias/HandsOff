@@ -168,6 +168,8 @@ pub enum SessionState {
 pub enum SessionEvent {
     State(SessionState),
     Text(String),
+    /// A finished spoken command, as the transcriber understood it.
+    Heard(String),
     Error(String),
 }
 

@@ -212,6 +212,7 @@ ricarica, seleziona tutto e cerca valgono solo con un browser in primo piano.
 | `cerca nella pagina` | `find` |
 | `pulisci lo schermo` | `clear screen` |
 | `apri https://…` | `open https://…` |
+| `apri il browser` (quello predefinito) | `open the browser` |
 
 ## Sicurezza
 
@@ -248,7 +249,10 @@ dry run: Left click x1 at (801, 504) on button “Salva”
 ```
 
 Del testo scritto si registra solo la lunghezza. Applicazioni e link non vengono
-aperti.
+aperti: il tentativo viene scritto e il modello sa che non si è aperto nulla. Con
+la finestra delle impostazioni, durante la prova la finestra resta visibile ed
+elenca cosa avrebbe fatto. **Se HandsOff ti capisce ma non apre niente, controlla
+che Prova non sia spuntata.**
 
 ## Uso dagli agenti di programmazione (MCP)
 

@@ -202,6 +202,7 @@ and find act only when a browser is focused.
 | `find` | `cerca nella pagina` |
 | `clear screen` | `pulisci lo schermo` |
 | `open https://…` | `apri https://…` |
+| `open the browser` (the default one) | `apri il browser` |
 
 ## Safety
 
@@ -237,7 +238,11 @@ Planned actions show on the HUD and on stderr, and nothing is sent:
 dry run: Left click x1 at (801, 504) on button “Salva”
 ```
 
-Typed text is logged only as its length. Applications and links are not opened.
+Typed text is logged only as its length. Applications and links are not opened:
+the attempt is written down and the model is told that nothing opened. In the
+settings window, a rehearsal keeps the window in sight and lists what it would
+have done. **If HandsOff understands you but nothing opens, check that the dry
+run is not ticked.**
 
 ## Use it from coding agents (MCP)
 

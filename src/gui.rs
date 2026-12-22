@@ -21,6 +21,7 @@ use crate::whisper;
 use handsoff::{
     models::routing::{TRANSCRIBER_ENV, credential_present},
     settings::{self, DEEPSEEK_KEY, Engine, GEMINI_KEY, Problem, Settings},
+    ui_copy::STATUS_PAUSED,
 };
 use windows_sys::{
     Win32::{
@@ -117,6 +118,10 @@ struct Text {
     cancelled: &'static str,
     need_gemini: &'static str,
     unreachable: &'static str,
+    heard: &'static str,
+    rehearsed: &'static str,
+    paused: &'static str,
+    dry_run_on: &'static str,
     started_typing: &'static str,
     started_voice: &'static str,
     ended: &'static str,
@@ -163,6 +168,10 @@ const ITALIAN: Text = Text {
     cancelled: "Annullato.",
     need_gemini: "Manca la chiave Gemini: serve per la voce. Inseriscila qui sopra.",
     unreachable: "Da questa rete non riesco a raggiungere {}: potrebbe essere bloccato dal provider, dal router o da una VPN. Prova un'altra rete, oppure usa una chiave Gemini, che funziona anche per scrivere.",
+    heard: "Ho sentito: {}",
+    rehearsed: "Prova, non eseguito: {}",
+    paused: "In pausa: hai usato il mouse o la tastiera, oppure c'è stato un errore. Premi Resume sulla barra per continuare.",
+    dry_run_on: "PROVA ATTIVA: non apro e non clicco niente, scrivo qui cosa farei. Per usarlo davvero premi Ferma, togli la spunta a Prova e riavvia.",
     started_typing: "In esecuzione. Scrivi i comandi nella barra in alto sullo schermo. Per fermarlo premi Stop o Esc due volte.",
     started_voice: "In ascolto: parla. Per fermarlo premi Stop sulla barra in alto o Esc due volte.",
     ended: "Sessione terminata.",
@@ -209,6 +218,10 @@ const ENGLISH: Text = Text {
     cancelled: "Cancelled.",
     need_gemini: "The Gemini key is missing: it is needed for voice. Enter it above.",
     unreachable: "This network cannot reach {}: it may be blocked by the provider, the router or a VPN. Try another network, or use a Gemini key, which also works for typing.",
+    heard: "Heard: {}",
+    rehearsed: "Dry run, not done: {}",
+    paused: "Paused: you used the mouse or keyboard, or something failed. Press Resume on the bar to go on.",
+    dry_run_on: "DRY RUN IS ON: nothing is opened or clicked, what would happen is written here. To use it for real press Stop, untick the dry run and start again.",
     started_typing: "Running. Type commands in the bar at the top of the screen. To stop, press Stop or Esc twice.",
     started_voice: "Listening: speak. To stop, press Stop on the bar at the top or Esc twice.",
     ended: "Session ended.",
@@ -1035,7 +1048,17 @@ impl App {
 
     fn event(&self, event: Event) {
         match event {
-            Event::Line(line) => self.say(&line),
+            Event::Line(line) => {
+                if let Some(text) = line.strip_prefix("Heard: ") {
+                    self.say(&self.t.heard.replace("{}", text));
+                } else if let Some(text) = line.strip_prefix("dry run: ") {
+                    self.say(&self.t.rehearsed.replace("{}", text));
+                } else if line == STATUS_PAUSED {
+                    self.say(self.t.paused);
+                } else {
+                    self.say(&line);
+                }
+            }
             Event::Problem(line) => {
                 self.say(&line);
                 // The session keeps running, paused, behind a minimized window:
@@ -1049,6 +1072,11 @@ impl App {
             }
             Event::Running => {
                 self.steady.set(true);
+                // A rehearsal only writes, so what it writes must stay in sight.
+                if self.saved.borrow().settings.dry_run {
+                    self.say(self.t.dry_run_on);
+                    return;
+                }
                 // SAFETY: this window.
                 unsafe { ShowWindow(self.hwnd.get(), SW_MINIMIZE) };
             }
