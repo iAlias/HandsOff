@@ -10,6 +10,7 @@ use std::{
 use windows_sys::{
     Win32::{
         Foundation::{HWND, LPARAM, POINT, RECT},
+        Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
         Graphics::Gdi::{EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFOEXW},
         UI::{
             HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI},
@@ -53,6 +54,70 @@ impl Win32Desktop {
         })
         .map_err(|error| DesktopError::Unavailable(error.to_string()))?;
         Ok(desktop)
+    }
+}
+
+/// The title as one reads it. Edge writes its own name with an invisible space
+/// inside, and nothing that looks for "Microsoft Edge" would find it.
+fn title(window: HWND) -> String {
+    // SAFETY: read-only queries on a window handle (a stale one fails), writing into a buffer passed with its true length.
+    let title = unsafe {
+        let mut title = vec![0; GetWindowTextLengthW(window) as usize + 1];
+        let length = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32);
+        String::from_utf16_lossy(&title[..length as usize])
+    };
+    title.replace('\u{200b}', "")
+}
+
+/// Bring forward the open window with `name` in its title, as whole words. Those
+/// that end with it come first: there a program writes its own name.
+pub(crate) fn focus_window(name: &str) -> bool {
+    unsafe extern "system" fn collect(window: HWND, windows: LPARAM) -> i32 {
+        // SAFETY: `windows` is the Vec below, still borrowed during this synchronous call.
+        unsafe { (*(windows as *mut Vec<HWND>)).push(window) };
+        1
+    }
+    /// Suspended apps and other desktops have windows that are "visible" too.
+    fn shown(window: HWND) -> bool {
+        let mut cloaked = 0_u32;
+        // SAFETY: read-only queries on a window handle, one into a live u32 passed with its size.
+        unsafe {
+            DwmGetWindowAttribute(
+                window,
+                DWMWA_CLOAKED as u32,
+                (&raw mut cloaked).cast(),
+                size_of::<u32>() as u32,
+            );
+            IsWindowVisible(window) != 0 && cloaked == 0
+        }
+    }
+    let mut windows: Vec<HWND> = Vec::new();
+    // The window used last is the first of the list.
+    // SAFETY: the callback only touches `windows`, which outlives this synchronous call.
+    unsafe { EnumWindows(Some(collect), (&raw mut windows) as LPARAM) };
+    windows.retain(|&window| shown(window));
+    let titles: Vec<_> = windows.iter().map(|&w| title(w).to_lowercase()).collect();
+    let name = name.trim().to_lowercase();
+    let whole = |title: &str, at: usize| {
+        !title[..at].ends_with(char::is_alphanumeric)
+            && !title[at + name.len()..].starts_with(char::is_alphanumeric)
+    };
+    let last = |title: &String| title.ends_with(&name) && whole(title, title.len() - name.len());
+    let anywhere = |title: &String| title.match_indices(&name).any(|(at, _)| whole(title, at));
+    let Some(found) = titles
+        .iter()
+        .position(last)
+        .or_else(|| titles.iter().position(anywhere))
+    else {
+        return false;
+    };
+    // SAFETY: plain calls on a window handle; a stale one fails.
+    unsafe {
+        if IsIconic(windows[found]) != 0 {
+            ShowWindowAsync(windows[found], SW_RESTORE);
+        }
+        let _ = input::stay();
+        SetForegroundWindow(windows[found]) != 0
     }
 }
 
@@ -189,14 +254,12 @@ impl Driver for Win32Desktop {
             if hwnd.is_null() {
                 return Ok(None);
             }
-            let mut title = vec![0; GetWindowTextLengthW(hwnd) as usize + 1];
-            let length = GetWindowTextW(hwnd, title.as_mut_ptr(), title.len() as i32);
             let mut class = [0; 256];
             let class_len = GetClassNameW(hwnd, class.as_mut_ptr(), class.len() as i32);
             let mut bounds = RECT::default();
             Ok(Some(WindowInfo {
                 id: format!("{hwnd:p}"),
-                title: String::from_utf16_lossy(&title[..length as usize]),
+                title: title(hwnd),
                 app: (class_len > 0)
                     .then(|| String::from_utf16_lossy(&class[..class_len as usize])),
                 bounds: (GetWindowRect(hwnd, &mut bounds) != 0).then(|| rect(bounds)),

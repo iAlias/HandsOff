@@ -59,6 +59,7 @@ Windows window, so those are for **Windows**. The rest works everywhere.
 | **Contextual gate** | "OK" inside a "Delete the file?" dialog is held for **Confirm**, whether it is clicked by name, by point or with Enter. |
 | **Dry run** | See what would be clicked and typed. Nothing is sent. |
 | **Italian** | Destructive words, instant commands and `apri <url>`. |
+| **Windows by name** | "Go back to Word" brings the open window forward, even when it is covered or minimized. If there is none, it opens the program. |
 | **Settings window** | Double-click `handsoff.exe`: API keys, typing or voice, Claude Code, all in a window. No terminal. |
 | **Free voice** | Speak without paying for Gemini: Parakeet transcribes on your computer and DeepSeek understands. Fetched once, about 420 MB. It keeps listening until you close the session. |
 | **Status orb** | A dot at the top of the screen and nothing else: warm while it listens, cool while it works, still when it waits. Click it to type or to stop. |

@@ -125,11 +125,7 @@ fn observe(driver: &impl Driver, request: CaptureRequest) -> Result<Observation,
 
     let frame = driver.capture(bounds)?;
     let captured_at = Instant::now();
-    // Edge writes its own name with an invisible space inside.
-    let active_window = driver.active_window()?.map(|mut window| {
-        window.title.retain(|c| c != '\u{200b}');
-        window
-    });
+    let active_window = driver.active_window()?;
     if frame.dimensions() != (bounds.width, bounds.height) || monitors != driver.monitors()? {
         return Err(DesktopError::Backend("capture geometry".into()));
     }

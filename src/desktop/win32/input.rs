@@ -82,6 +82,12 @@ pub(super) fn move_to(x: i32, y: i32) -> Result<(), DesktopError> {
     )
 }
 
+/// No movement at all, yet the last input is then ours. Windows lets only the
+/// program that had it choose the window in front.
+pub(super) fn stay() -> Result<(), DesktopError> {
+    mouse(0, 0, 0, MOUSEEVENTF_MOVE)
+}
+
 pub(super) fn button(button: MouseButton, pressed: bool) -> Result<(), DesktopError> {
     let flags = match (button, pressed) {
         (MouseButton::Left, true) => MOUSEEVENTF_LEFTDOWN,

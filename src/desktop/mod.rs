@@ -33,6 +33,8 @@ pub use geometry::{CoordinateMapper, LogicalPoint};
 pub use macos::MacDesktop;
 #[cfg(target_os = "windows")]
 pub use win32::Win32Desktop;
+#[cfg(target_os = "windows")]
+pub(crate) use win32::focus_window;
 #[cfg(target_os = "linux")]
 pub use x11::X11Desktop;
 

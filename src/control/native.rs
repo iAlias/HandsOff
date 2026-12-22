@@ -51,6 +51,16 @@ pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlErro
         (intent, target)
     };
     let mut command = launcher(intent, target)?;
+    // Checked like the others, but no program does this one reliably.
+    #[cfg(target_os = "windows")]
+    if intent == "focus_window" {
+        let name = target.to_owned();
+        let found = tokio::task::spawn_blocking(move || crate::desktop::focus_window(&name)).await;
+        return match found {
+            Ok(true) => Ok(()),
+            _ => Err(DesktopError::Backend("no open window has that name".into()).into()),
+        };
+    }
     let status = command
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -111,15 +121,7 @@ fn launcher(intent: &str, target: &str) -> Result<Command, ControlError> {
     }
     #[cfg(target_os = "windows")]
     {
-        if intent == "focus_window" {
-            command = Command::new("powershell.exe");
-            command.env("HANDSOFF_FOCUS", target).args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "if (!(New-Object -ComObject WScript.Shell).AppActivate($env:HANDSOFF_FOCUS)) { exit 1 }",
-            ]);
-        } else if intent == "launch_app" {
+        if intent == "launch_app" {
             command = Command::new("powershell.exe");
             command.env("HANDSOFF_APP", target).args([
                 "-NoProfile",
@@ -215,6 +217,47 @@ mod tests {
 
         let url = launcher("open_url", "https://example.org").unwrap();
         assert_eq!(url.as_std().get_program(), "rundll32.exe");
+    }
+
+    /// One window is minimized, and the other is then behind it. The second has
+    /// an invisible space in its title, as Edge does.
+    #[cfg(target_os = "windows")]
+    #[tokio::test]
+    async fn a_window_asked_for_by_name_comes_to_the_front() {
+        let _windows = Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-Command",
+                "Add-Type -AssemblyName System.Windows.Forms; \
+                 $a = New-Object Windows.Forms.Form; $a.Text = 'Page - Zebra' + [char]0x200b + ' Quagga'; \
+                 $b = New-Object Windows.Forms.Form; $b.Text = 'Letter - Okapi'; $b.WindowState = 'Minimized'; \
+                 $a.Show(); $b.Show(); [Windows.Forms.Application]::Run($b)",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let desktop = crate::desktop::platform_desktop().unwrap();
+        for (name, title) in [
+            ("okapi", "Letter - Okapi"),
+            ("Zebra Quagga", "Page - Zebra Quagga"),
+        ] {
+            let mut front = String::new();
+            for _ in 0..20 {
+                let _ = launch("focus_window", name).await;
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                let seen = desktop.observe(CaptureRequest::default()).await.unwrap();
+                front = seen.active_window.map(|w| w.title).unwrap_or_default();
+                if front == title {
+                    break;
+                }
+            }
+            assert_eq!(front, title);
+        }
+        for not_a_name in ["agga", "Zebra Quaggas", "HandsOff has no such window"] {
+            assert!(launch("focus_window", not_a_name).await.is_err());
+        }
     }
 
     #[test]

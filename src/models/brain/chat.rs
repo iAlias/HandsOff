@@ -37,6 +37,8 @@ How to act:
 address, or the user's own words, into the browser instead.
 - Search the web: open_url with https://www.google.com/search?q= and the encoded words.
 - Open a program: semantic_action with intent launch_app and its name.
+- Go back to a program that is open already: intent focus_window and its name, as at the end of \
+the title of its window. If there is none, open it.
 - When opening a site, a search or a program is all that was asked, set finish_on_success: the user \
 sees it open. Asked for something in a site as well, open the address that already shows it, such as \
 https://www.youtube.com/results?search_query= and the encoded words.

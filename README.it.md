@@ -60,6 +60,7 @@ ovunque.
 | **Conferma contestuale** | "OK" dentro la finestra "Eliminare il file?" resta in attesa di **Confirm**, che il clic arrivi per nome, per punto o con Invio. |
 | **Dry run** | Vedi cosa verrebbe cliccato e scritto. Non viene inviato nulla. |
 | **Italiano** | Parole distruttive, comandi istantanei e `apri <url>`. |
+| **Finestre per nome** | "Torna su Word" porta davanti la finestra già aperta, anche se è coperta o ridotta a icona. Se non c'è, apre il programma. |
 | **Finestra delle impostazioni** | Doppio clic su `handsoff.exe`: chiavi API, scrivere o parlare, Claude Code, tutto in una finestra. Niente terminale. |
 | **Voce gratuita** | Parli senza pagare Gemini: Parakeet trascrive sul tuo computer e DeepSeek capisce. Si scarica una volta, circa 420 MB. Resta in ascolto finché non chiudi la sessione. |
 | **Pallina di stato** | Un pallino in alto sullo schermo e nient'altro: caldo mentre ascolta, freddo mentre lavora, fermo quando aspetta. Cliccalo per scrivere o per fermarlo. |
