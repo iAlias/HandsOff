@@ -10,6 +10,10 @@ use super::{
 };
 pub use super::{ProfileConfig, Routes, RoutingConfig};
 
+/// Where an OpenAI-compatible transcriber listens, for example a local
+/// whisper.cpp server. Set by the settings window; usable from a terminal too.
+pub const TRANSCRIBER_ENV: &str = "HANDSOFF_STT_ENDPOINT";
+
 /// Local observations, direct coordinates and OS checks work without credentials.
 impl Default for RoutingConfig {
     fn default() -> Self {
@@ -39,12 +43,21 @@ impl RoutingConfig {
 
     /// Prefer duplex speech for voice sessions and fast chat for typed commands.
     pub fn interactive(text_only: bool) -> Self {
-        Self::interactive_with(text_only, credential_present)
+        let transcriber = env::var(TRANSCRIBER_ENV)
+            .ok()
+            .filter(|v| !v.trim().is_empty());
+        Self::interactive_with(text_only, credential_present, transcriber.as_deref())
     }
 
-    /// `interactive`, told which keys exist. Typed commands use DeepSeek, and
-    /// Gemini when that is the only key there is.
-    fn interactive_with(text_only: bool, present: impl Fn(&str) -> bool) -> Self {
+    /// `interactive`, told which keys exist and where a transcriber listens.
+    /// Typed commands use DeepSeek, and Gemini when that is the only key there
+    /// is. With a transcriber, voice is turned into text for DeepSeek, which
+    /// costs no Gemini credit.
+    fn interactive_with(
+        text_only: bool,
+        present: impl Fn(&str) -> bool,
+        transcriber: Option<&str>,
+    ) -> Self {
         let mut config = Self::local();
         for (name, adapter) in [("fast", "deepseek-chat"), ("live", "gemini-live")] {
             let profile = ProfileConfig::new(adapter);
@@ -52,7 +65,17 @@ impl RoutingConfig {
                 config.profiles.insert(name.into(), profile);
             }
         }
-        if config.profiles.contains_key("live") && !text_only {
+        if let Some(endpoint) = transcriber
+            && !text_only
+            && config.profiles.contains_key("fast")
+        {
+            let mut stt = ProfileConfig::new("openai-transcribe");
+            stt.endpoint = Some(endpoint.into());
+            stt.model = Some("whisper-1".into());
+            config.profiles.insert("stt".into(), stt);
+            config.routing.speech = "stt".into();
+            config.routing.brain = "fast".into();
+        } else if config.profiles.contains_key("live") && !text_only {
             config.routing.brain = "live".into();
             config.routing.speech = "passthrough".into();
         } else if config.profiles.contains_key("fast") {
@@ -379,14 +402,51 @@ pub fn build_models(config: &RoutingConfig) -> Result<ModelBundle, ModelError> {
 mod tests {
     use super::*;
 
-    fn chosen(text_only: bool, deepseek: bool, gemini: bool) -> (String, String) {
+    fn config_for(
+        text_only: bool,
+        deepseek: bool,
+        gemini: bool,
+        transcriber: Option<&str>,
+    ) -> RoutingConfig {
         let present = |variable: &str| match variable {
             "DEEPSEEK_API_KEY" => deepseek,
             "GEMINI_API_KEY" => gemini,
             other => panic!("unexpected {other}"),
         };
-        let config = RoutingConfig::interactive_with(text_only, present);
+        RoutingConfig::interactive_with(text_only, present, transcriber)
+    }
+
+    fn chosen(text_only: bool, deepseek: bool, gemini: bool) -> (String, String) {
+        let config = config_for(text_only, deepseek, gemini, None);
         (config.routing.brain, config.routing.speech)
+    }
+
+    #[test]
+    fn a_local_transcriber_lets_voice_use_deepseek_instead_of_gemini() {
+        let endpoint = "http://127.0.0.1:9000/v1";
+        let config = config_for(false, true, true, Some(endpoint));
+        assert_eq!(config.routing.speech, "stt");
+        assert_eq!(config.routing.brain, "fast");
+        let stt = config.profile("stt").unwrap();
+        assert_eq!(stt.adapter, "openai-transcribe");
+        assert_eq!(stt.endpoint.as_deref(), Some(endpoint));
+        validate(&stt).unwrap();
+        // A loopback server needs no key, and never receives the OpenAI one.
+        assert_eq!(stt.credential_env(), None);
+    }
+
+    #[test]
+    fn a_transcriber_changes_nothing_for_typing_or_without_a_text_brain() {
+        let endpoint = Some("http://127.0.0.1:9000/v1");
+        // Typed commands have no audio to transcribe.
+        assert_eq!(
+            config_for(true, true, true, endpoint).routing.speech,
+            "disabled"
+        );
+        // Without DeepSeek there is no text brain: Gemini Live keeps the voice.
+        let gemini_only = config_for(false, false, true, endpoint);
+        assert_eq!(gemini_only.routing.brain, "live");
+        assert!(gemini_only.profile("stt").is_err());
     }
 
     #[test]

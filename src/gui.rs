@@ -7,7 +7,7 @@ use std::{
     cell::{Cell, RefCell},
     io::{BufRead, BufReader},
     os::windows::process::CommandExt,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, ExitCode, Stdio},
     ptr::{null, null_mut},
     sync::{
@@ -17,9 +17,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use crate::whisper;
 use handsoff::{
-    models::routing::credential_present,
-    settings::{self, DEEPSEEK_KEY, GEMINI_KEY, Problem, Settings},
+    models::routing::{TRANSCRIBER_ENV, credential_present},
+    settings::{self, DEEPSEEK_KEY, Engine, GEMINI_KEY, Problem, Settings},
 };
 use windows_sys::{
     Win32::{
@@ -78,9 +79,12 @@ const ID_BROWSE: i32 = 112;
 const ID_LOG: i32 = 113;
 const ID_START: i32 = 114;
 const ID_STOP: i32 = 115;
+const ID_VOICE_GEMINI: i32 = 116;
 const ID_OK: i32 = 1;
 
 struct Text {
+    /// The system language as the voice engine names it.
+    lang: &'static str,
     subtitle: &'static str,
     keys: &'static str,
     deepseek: &'static str,
@@ -91,6 +95,7 @@ struct Text {
     usage: &'static str,
     typing: &'static str,
     voice: &'static str,
+    voice_gemini: &'static str,
     dry_run: &'static str,
     agents: &'static str,
     agents_note: &'static str,
@@ -104,6 +109,12 @@ struct Text {
     autosave: &'static str,
     first_run: &'static str,
     need_key: &'static str,
+    need_deepseek: &'static str,
+    preparing: &'static str,
+    downloading_engine: &'static str,
+    downloading_model: &'static str,
+    voice_failed: &'static str,
+    cancelled: &'static str,
     need_gemini: &'static str,
     unreachable: &'static str,
     started_typing: &'static str,
@@ -119,16 +130,18 @@ struct Text {
 }
 
 const ITALIAN: Text = Text {
+    lang: "it",
     subtitle: "Usa il computer a voce o scrivendo. HandsOff guarda lo schermo e clicca per te.",
     keys: "Chiavi API",
-    deepseek: "DeepSeek, per scrivere i comandi",
-    gemini: "Gemini, per la voce (va bene anche per scrivere)",
+    deepseek: "DeepSeek: comandi scritti e voce gratuita",
+    gemini: "Gemini (facoltativa): voce a pagamento",
     get_key: "Ottieni una chiave",
     show_keys: "Mostra le chiavi",
     keys_note: "Restano su questo computer e vanno solo al modello che scegli.",
     usage: "Come lo usi",
     typing: "Scrivo i comandi",
-    voice: "Parlo (voce e schermo)",
+    voice: "Parlo, gratis (Whisper sul computer + DeepSeek)",
+    voice_gemini: "Parlo con Gemini Live (a pagamento, risponde a voce)",
     dry_run: "Prova: mostra cosa farebbe, senza cliccare niente",
     agents: "Claude Code e altri agenti (MCP)",
     agents_note: "Lascia che Claude Code, Codex o Cursor usino il computer tramite HandsOff.",
@@ -140,8 +153,14 @@ const ITALIAN: Text = Text {
     start: "Avvia HandsOff",
     stop: "Ferma",
     autosave: "Le impostazioni si salvano da sole.",
-    first_run: "Per iniziare inserisci una chiave (DeepSeek o Gemini), poi premi Avvia. La voce richiede Gemini.",
+    first_run: "Per iniziare inserisci la chiave DeepSeek, poi premi Avvia. Gemini serve solo per la voce a pagamento.",
     need_key: "Manca la chiave: per scrivere i comandi serve DeepSeek o Gemini. Inseriscine una qui sopra.",
+    need_deepseek: "Manca la chiave DeepSeek: capisce i comandi, anche quelli a voce. Inseriscila qui sopra.",
+    preparing: "Preparo la voce gratuita. La prima volta scarico circa 200 MB, poi parte subito.",
+    downloading_engine: "Scarico il motore vocale: {}%",
+    downloading_model: "Scarico il modello vocale: {}%",
+    voice_failed: "Non sono riuscito a preparare la voce gratuita: {}",
+    cancelled: "Annullato.",
     need_gemini: "Manca la chiave Gemini: serve per la voce. Inseriscila qui sopra.",
     unreachable: "Da questa rete non riesco a raggiungere {}: potrebbe essere bloccato dal provider, dal router o da una VPN. Prova un'altra rete, oppure usa una chiave Gemini, che funziona anche per scrivere.",
     started_typing: "In esecuzione. Scrivi i comandi nella barra in alto sullo schermo. Per fermarlo premi Stop o Esc due volte.",
@@ -157,16 +176,18 @@ const ITALIAN: Text = Text {
 };
 
 const ENGLISH: Text = Text {
+    lang: "en",
     subtitle: "Use your computer by voice or text. HandsOff sees the screen and clicks for you.",
     keys: "API keys",
-    deepseek: "DeepSeek, to type commands",
-    gemini: "Gemini, for voice (also fine for typing)",
+    deepseek: "DeepSeek: typed commands and free voice",
+    gemini: "Gemini (optional): paid voice",
     get_key: "Get a key",
     show_keys: "Show the keys",
     keys_note: "They stay on this computer and go only to the model you choose.",
     usage: "How you use it",
     typing: "I type commands",
-    voice: "I speak (voice and screen)",
+    voice: "I speak, free (Whisper on this computer + DeepSeek)",
+    voice_gemini: "I speak with Gemini Live (paid, answers aloud)",
     dry_run: "Rehearsal: show what it would do, click nothing",
     agents: "Claude Code and other agents (MCP)",
     agents_note: "Let Claude Code, Codex or Cursor use the computer through HandsOff.",
@@ -178,8 +199,14 @@ const ENGLISH: Text = Text {
     start: "Start HandsOff",
     stop: "Stop",
     autosave: "Settings are saved automatically.",
-    first_run: "To begin, enter a key (DeepSeek or Gemini), then press Start. Voice needs Gemini.",
+    first_run: "To begin, enter your DeepSeek key, then press Start. Gemini is only for the paid voice.",
     need_key: "The key is missing: typing commands needs DeepSeek or Gemini. Enter one above.",
+    need_deepseek: "The DeepSeek key is missing: it understands the commands, spoken ones too. Enter it above.",
+    preparing: "Preparing the free voice. The first time it downloads about 200 MB, then it starts at once.",
+    downloading_engine: "Downloading the voice engine: {}%",
+    downloading_model: "Downloading the voice model: {}%",
+    voice_failed: "Could not prepare the free voice: {}",
+    cancelled: "Cancelled.",
     need_gemini: "The Gemini key is missing: it is needed for voice. Enter it above.",
     unreachable: "This network cannot reach {}: it may be blocked by the provider, the router or a VPN. Try another network, or use a Gemini key, which also works for typing.",
     started_typing: "Running. Type commands in the bar at the top of the screen. To stop, press Stop or Esc twice.",
@@ -210,6 +237,14 @@ enum Event {
     Running,
     Ended(Option<i32>),
     Claude(Result<String, String>),
+    /// The free voice engine is up, or why it is not.
+    Voice(Settings, Result<Prepared, String>),
+}
+
+/// A voice engine that is listening, and where.
+struct Prepared {
+    server: Child,
+    port: u16,
 }
 
 type Queue = Arc<Mutex<Vec<Event>>>;
@@ -225,6 +260,8 @@ struct Session {
     /// Held open: the session reads it, and quits when it closes.
     _stdin: ChildStdin,
     stopping: Arc<AtomicBool>,
+    /// The free voice engine, which lives and dies with the session.
+    server: Option<Arc<Mutex<Child>>>,
 }
 
 enum Kind {
@@ -282,18 +319,27 @@ fn specs(t: &'static Text) -> Vec<Spec> {
         ),
         s(ID_SHOW_KEYS, Check, t.show_keys, 30, 176, 300, 18),
         s(0, Label, t.keys_note, 30, 194, 478, 16),
-        s(0, Group, t.usage, 16, 220, 508, 88),
+        s(0, Group, t.usage, 16, 220, 508, 108),
         s(ID_TYPING, Radio { first: true }, t.typing, 30, 240, 470, 20),
         s(ID_VOICE, Radio { first: false }, t.voice, 30, 262, 470, 20),
-        s(ID_DRY_RUN, Check, t.dry_run, 30, 284, 470, 18),
-        s(0, Group, t.agents, 16, 316, 508, 86),
-        s(0, Label, t.agents_note, 30, 336, 478, 30),
+        s(
+            ID_VOICE_GEMINI,
+            Radio { first: false },
+            t.voice_gemini,
+            30,
+            284,
+            470,
+            20,
+        ),
+        s(ID_DRY_RUN, Check, t.dry_run, 30, 306, 470, 18),
+        s(0, Group, t.agents, 16, 336, 508, 86),
+        s(0, Label, t.agents_note, 30, 356, 478, 30),
         s(
             ID_CLAUDE,
             Button { default: false },
             t.claude,
             30,
-            368,
+            388,
             230,
             26,
         ),
@@ -302,29 +348,29 @@ fn specs(t: &'static Text) -> Vec<Spec> {
             Button { default: false },
             t.copy,
             270,
-            368,
+            388,
             238,
             26,
         ),
-        s(0, Group, t.advanced, 16, 410, 508, 66),
-        s(0, Label, t.config, 30, 428, 478, 16),
-        s(ID_CONFIG, Edit { secret: false }, "", 30, 446, 370, 22),
+        s(0, Group, t.advanced, 16, 430, 508, 66),
+        s(0, Label, t.config, 30, 448, 478, 16),
+        s(ID_CONFIG, Edit { secret: false }, "", 30, 466, 370, 22),
         s(
             ID_BROWSE,
             Button { default: false },
             t.browse,
             410,
-            445,
+            465,
             98,
             24,
         ),
-        s(ID_LOG, Log, "", 16, 486, 508, 64),
+        s(ID_LOG, Log, "", 16, 506, 508, 64),
         s(
             ID_START,
             Button { default: true },
             t.start,
             16,
-            560,
+            580,
             330,
             32,
         ),
@@ -333,18 +379,18 @@ fn specs(t: &'static Text) -> Vec<Spec> {
             Button { default: false },
             t.stop,
             356,
-            560,
+            580,
             168,
             32,
         ),
-        s(0, Label, t.autosave, 16, 598, 508, 16),
+        s(0, Label, t.autosave, 16, 618, 508, 16),
     ]
 }
 
 const FRAME: WINDOW_STYLE = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
 
 /// Window size without the frame, in logical pixels.
-const CLIENT: (i32, i32) = (540, 624);
+const CLIENT: (i32, i32) = (540, 644);
 
 /// What was last written, so closing an untouched window writes nothing.
 #[derive(Default, PartialEq)]
@@ -365,6 +411,10 @@ struct App {
     log: RefCell<Vec<String>>,
     queue: Queue,
     steady: Cell<bool>,
+    /// Set while the free voice is being fetched or started: Stop cancels it.
+    preparing: RefCell<Option<Arc<AtomicBool>>>,
+    /// Holds the voice engine, so a window that dies takes it along.
+    job: Option<Arc<whisper::Job>>,
 }
 
 // Small safe wrappers. Each says why its one unsafe call is sound.
@@ -400,6 +450,29 @@ fn enable(h: HWND, on: bool) {
 
 fn checked(h: HWND) -> bool {
     send(h, BM_GETCHECK, 0, 0) == BST_CHECKED as isize
+}
+
+/// Fetch what the free voice needs, start it, and wait until it listens.
+fn start_voice(
+    dir: &Path,
+    language: &str,
+    progress: &dyn Fn(whisper::Step, u8),
+    cancel: &AtomicBool,
+    job: Option<&whisper::Job>,
+) -> Result<Prepared, String> {
+    let engine = whisper::ensure(dir, progress, cancel)?;
+    let port = whisper::free_port().map_err(|e| e.to_string())?;
+    let mut server = whisper::serve(&engine, language, port).map_err(|e| e.to_string())?;
+    if let Some(job) = job {
+        let _ = job.adopt(&server);
+    }
+    match whisper::wait_ready(&mut server, port, Duration::from_secs(90), cancel) {
+        Ok(()) => Ok(Prepared { server, port }),
+        Err(error) => {
+            let _ = server.kill();
+            Err(error)
+        }
+    }
 }
 
 fn open(window: HWND, target: &str) {
@@ -673,7 +746,11 @@ impl App {
         set_text(self.control(ID_DEEPSEEK), &deepseek);
         set_text(self.control(ID_GEMINI), &gemini);
         set_text(self.control(ID_CONFIG), &settings.config);
-        let radio = if settings.voice { ID_VOICE } else { ID_TYPING };
+        let radio = match (settings.voice, settings.engine) {
+            (false, _) => ID_TYPING,
+            (true, Engine::Local) => ID_VOICE,
+            (true, Engine::Gemini) => ID_VOICE_GEMINI,
+        };
         send(self.control(radio), BM_SETCHECK, BST_CHECKED, 0);
         let dry = usize::from(settings.dry_run) * BST_CHECKED;
         send(self.control(ID_DRY_RUN), BM_SETCHECK, dry, 0);
@@ -685,9 +762,24 @@ impl App {
     }
 
     fn current(&self) -> Saved {
+        let (free, paid) = (
+            checked(self.control(ID_VOICE)),
+            checked(self.control(ID_VOICE_GEMINI)),
+        );
+        let saved = self.saved.borrow();
         Saved {
             settings: Settings {
-                voice: checked(self.control(ID_VOICE)),
+                voice: free || paid,
+                // Typing says nothing about the engine: keep the one chosen last.
+                engine: if paid {
+                    Engine::Gemini
+                } else if free {
+                    Engine::Local
+                } else {
+                    saved.settings.engine
+                },
+                // Not in the window: edit it in settings.toml.
+                language: saved.settings.language.clone(),
                 dry_run: checked(self.control(ID_DRY_RUN)),
                 config: get_text(self.control(ID_CONFIG)).trim().to_owned(),
             },
@@ -721,7 +813,7 @@ impl App {
     }
 
     fn running(&self) -> bool {
-        self.session.borrow().is_some()
+        self.session.borrow().is_some() || self.preparing.borrow().is_some()
     }
 
     fn refresh_buttons(&self) {
@@ -742,6 +834,7 @@ impl App {
         if let Some(problem) = problem {
             let (line, field) = match problem {
                 Problem::NeedsKey => (self.t.need_key, ID_DEEPSEEK),
+                Problem::NeedsDeepseek => (self.t.need_deepseek, ID_DEEPSEEK),
                 Problem::NeedsGemini => (self.t.need_gemini, ID_GEMINI),
             };
             self.say(line);
@@ -749,19 +842,80 @@ impl App {
             unsafe { SetFocus(self.control(field)) };
             return;
         }
+        if settings.local_voice() {
+            self.prepare(settings);
+        } else {
+            self.launch(settings, None);
+        }
+    }
+
+    /// Fetch the free voice engine if it is missing and start it, off the
+    /// window's thread. `Event::Voice` says how it went.
+    fn prepare(&self, settings: Settings) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.preparing.borrow_mut() = Some(cancel.clone());
+        self.say(self.t.preparing);
+        self.refresh_buttons();
+        let (window, queue, t, job) = (
+            self.hwnd.get() as isize,
+            self.queue.clone(),
+            self.t,
+            self.job.clone(),
+        );
+        let dir = whisper::dir_in(&self.dir);
+        let language = settings.spoken_language(t.lang);
+        std::thread::spawn(move || {
+            let reported = Cell::new(None::<u8>);
+            let progress = |step: whisper::Step, percent: u8| {
+                // A line every fifth of each download, not one per chunk.
+                let bucket = percent / 20;
+                if reported
+                    .replace(Some(bucket))
+                    .is_some_and(|last| last == bucket)
+                    && percent < 100
+                {
+                    return;
+                }
+                let line = match step {
+                    whisper::Step::Engine => t.downloading_engine,
+                    whisper::Step::Model => t.downloading_model,
+                };
+                post(
+                    window,
+                    &queue,
+                    Event::Line(line.replace("{}", &percent.to_string())),
+                );
+            };
+            let result = start_voice(&dir, &language, &progress, &cancel, job.as_deref());
+            post(window, &queue, Event::Voice(settings, result));
+        });
+    }
+
+    /// Run the session, with the free voice engine behind it when there is one.
+    fn launch(&self, settings: Settings, voice: Option<Prepared>) {
+        let endpoint = voice.as_ref().map(|v| whisper::endpoint(v.port));
+        let mut server = voice.map(|v| v.server);
         let spawned = std::env::current_exe().and_then(|exe| {
-            Command::new(exe)
+            let mut command = Command::new(exe);
+            command
                 .args(settings.run_args())
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
-                .creation_flags(CREATE_NO_WINDOW)
-                .spawn()
+                .creation_flags(CREATE_NO_WINDOW);
+            if let Some(endpoint) = &endpoint {
+                command.env(TRANSCRIBER_ENV, endpoint);
+            }
+            command.spawn()
         });
         let mut child = match spawned {
             Ok(child) => child,
             Err(error) => {
+                if let Some(server) = &mut server {
+                    let _ = server.kill();
+                }
                 self.say(&self.t.not_started.replace("{}", &error.to_string()));
+                self.refresh_buttons();
                 return;
             }
         };
@@ -825,14 +979,21 @@ impl App {
             child,
             _stdin: stdin,
             stopping: Arc::new(AtomicBool::new(false)),
+            server: server.map(|s| Arc::new(Mutex::new(s))),
         });
         self.refresh_buttons();
     }
 
     fn stop(&self) {
+        if let Some(cancel) = &*self.preparing.borrow() {
+            cancel.store(true, Ordering::Relaxed);
+        }
         if let Some(session) = &*self.session.borrow() {
             session.stopping.store(true, Ordering::Relaxed);
             let _ = session.child.lock().unwrap().kill();
+            if let Some(server) = &session.server {
+                let _ = server.lock().unwrap().kill();
+            }
         }
     }
 
@@ -893,6 +1054,9 @@ impl App {
             }
             Event::Ended(code) => {
                 let session = self.session.borrow_mut().take();
+                if let Some(server) = session.as_ref().and_then(|s| s.server.as_ref()) {
+                    let _ = server.lock().unwrap().kill();
+                }
                 let stopped = session
                     .as_ref()
                     .is_some_and(|s| s.stopping.load(Ordering::Relaxed));
@@ -912,6 +1076,23 @@ impl App {
                         SetForegroundWindow(self.hwnd.get());
                     }
                 }
+            }
+            Event::Voice(settings, result) => {
+                let cancelled = self
+                    .preparing
+                    .borrow_mut()
+                    .take()
+                    .is_some_and(|flag| flag.load(Ordering::Relaxed));
+                match result {
+                    Ok(mut voice) if cancelled => {
+                        let _ = voice.server.kill();
+                        self.say(self.t.cancelled);
+                    }
+                    Ok(voice) => return self.launch(settings, Some(voice)),
+                    Err(_) if cancelled => self.say(self.t.cancelled),
+                    Err(why) => self.say(&self.t.voice_failed.replace("{}", &why)),
+                }
+                self.refresh_buttons();
             }
             Event::Claude(Ok(_)) => self.say(self.t.claude_ok),
             Event::Claude(Err(why)) => self.say(&self.t.claude_failed.replace("{}", &why)),
@@ -1082,6 +1263,8 @@ pub fn run() -> ExitCode {
             log: RefCell::default(),
             queue: Queue::default(),
             steady: Cell::new(false),
+            preparing: RefCell::new(None),
+            job: whisper::Job::new().ok().map(Arc::new),
         }));
         let title = wide("HandsOff");
         let hwnd = CreateWindowExW(

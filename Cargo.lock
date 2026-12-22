@@ -841,6 +841,7 @@ dependencies = [
  "libc",
  "proptest",
  "reqwest",
+ "ring",
  "rmp-serde",
  "serde",
  "serde_bytes",

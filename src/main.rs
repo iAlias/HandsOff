@@ -23,6 +23,8 @@ mod gui;
 #[cfg(target_os = "linux")]
 mod headless;
 mod interactive;
+#[cfg(windows)]
+mod whisper;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
