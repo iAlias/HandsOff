@@ -140,7 +140,8 @@ Da terminale, su qualsiasi sistema:
    ```
 
 **"Paused — you have control" subito dopo che parli** ha due cause. Hai toccato
-il mouse o la tastiera, e la pausa è voluta: premi Resume. Oppure il modello ha
+il mouse o la tastiera mentre lavorava, e la pausa è voluta: premi Resume, perché
+fino ad allora il microfono è spento. Oppure il modello ha
 dato errore, e il motivo è scritto subito prima: `HTTP 401` o "check the API
 key" è una chiave che il fornitore rifiuta, "out of credit" è un account senza
 credito (Gemini Live e DeepSeek si pagano in anticipo). Nella finestra delle
@@ -166,7 +167,10 @@ computer: a DeepSeek arriva il testo, come per i comandi scritti.
 Ascolta la lingua di Windows, italiano o inglese. Per un'altra lingua, o per
 `auto`, scrivi `language = "es"` in `~/.config/handsoff/settings.toml`. Sulla CPU
 di un portatile un comando breve è pronto da uno a quattro secondi dopo che hai
-smesso di parlare. È più lento di Gemini Live, e non risponde a voce.
+smesso di parlare, quindi più lentamente che con Gemini Live. Le risposte le
+legge ad alta voce la voce di Windows nella tua lingua, circa un secondo dopo che
+sono pronte. Il microfono è spento mentre la risposta suona e per mezzo secondo
+dopo, così HandsOff non scambia la propria voce per un comando.
 
 Da terminale, collega una sessione a qualsiasi trascrittore compatibile con
 OpenAI: `HANDSOFF_STT_ENDPOINT=http://127.0.0.1:8080/v1 handsoff run`.

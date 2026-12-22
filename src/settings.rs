@@ -44,6 +44,22 @@ pub enum Engine {
     Gemini,
 }
 
+/// A session writes on its error output both what it is doing and what went
+/// wrong. Only the second is worth bringing a minimized window back for.
+pub fn is_problem(line: &str) -> bool {
+    use crate::ui_copy::*;
+    let status = [
+        STATUS_READY,
+        STATUS_LISTENING,
+        STATUS_RUNNING,
+        STATUS_PAUSED,
+        STATUS_EDITING,
+        STATUS_REVIEWING,
+        STATUS_TERMINATED,
+    ];
+    !(status.contains(&line) || line.starts_with("Dry run:") || line.starts_with("Type a command,"))
+}
+
 /// Something that must be fixed before a session can start.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Problem {
@@ -247,6 +263,29 @@ fn write_private(path: &Path, text: &str) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_real_problem_brings_the_window_back() {
+        // What `handsoff run` writes on its error output as it goes.
+        for line in [
+            "Dry run: nothing will be clicked, typed or opened.",
+            "Type a command, /resume or quit. Double-Esc to stop.",
+            "Listening",
+            "Running",
+            "Paused — you have control",
+            "Confirm action?",
+            "Stopped",
+        ] {
+            assert!(!is_problem(line), "{line}");
+        }
+        for line in [
+            "HTTP 401: the provider rejected the key, check the API key",
+            "Microphone stopped. no device",
+            "Running out of credit",
+        ] {
+            assert!(is_problem(line), "{line}");
+        }
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir =

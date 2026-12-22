@@ -402,7 +402,14 @@ async fn execute(cli: Cli) -> Result<(), Error> {
         return doctor::run(cli.routes(), json, cli.hud_options()).await;
     }
     let config = cli.routes()?;
-    let models = routing::build_models(&config)?;
+    #[allow(unused_mut)]
+    let mut models = routing::build_models(&config)?;
+    // A voice session whose brain only writes reads its replies aloud.
+    #[cfg(windows)]
+    if models.capabilities.speech_input && !models.capabilities.brain_audio_output {
+        use handsoff::models::brain::spoken;
+        models.brain = Arc::new(spoken::Spoken::new(models.brain, spoken::windows_voice()));
+    }
     #[cfg(target_os = "linux")]
     let desktop = linux_desktop(&cli.command)?;
     #[cfg(not(target_os = "linux"))]

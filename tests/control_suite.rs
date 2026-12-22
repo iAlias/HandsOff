@@ -2,7 +2,10 @@
 pub mod support;
 
 use std::{
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -18,6 +21,7 @@ use handsoff::{
     models::{
         BrainEvent, BrainInput, Ctx, Input, ModelBundle, ModelCapabilities, ModelError, MotorEvent,
         MotorGoal, MotorStatus, Output, ProfileConfig, Target, TimedPointerState, Verdict,
+        brain::spoken::Spoken,
     },
     overlay::{OverlayEvent, OverlayShape, PillState},
     ui_copy::ERR_DRIFT_CANCELLED,
@@ -4322,6 +4326,127 @@ async fn instant_tab_switch_rechecks_live_focus_before_sending_key() {
     );
     assert!(io.applied.lock().unwrap().is_empty());
     assert!(io.brains.lock().unwrap().is_empty());
+}
+
+/// Loudspeakers that keep sounding for as long as the test says.
+struct Speaker {
+    io: Arc<Harness>,
+    playing: AtomicBool,
+}
+
+impl AudioBackend for Speaker {
+    fn capture_16k(&self) -> BoxStream<'static, Result<Pcm, AudioError>> {
+        self.io.capture_16k()
+    }
+    fn play_24k(&self, _: Pcm) -> BoxFuture<'_, Result<(), AudioError>> {
+        self.io.log("play");
+        self.playing.store(true, Ordering::Relaxed);
+        Box::pin(async { Ok(()) })
+    }
+    fn flush_playback(&self) -> BoxFuture<'_, Result<(), AudioError>> {
+        self.io.flush_playback()
+    }
+    fn is_playing(&self) -> bool {
+        self.playing.load(Ordering::Relaxed)
+    }
+}
+
+/// A transcriber, not a duplex model: [3] is a finished utterance.
+fn transcriber_with_speaker(playing: bool) -> (Arc<Harness>, Arc<Speaker>) {
+    let io = Arc::new(Harness {
+        capabilities: ModelCapabilities {
+            speech_input: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let speaker = Arc::new(Speaker {
+        io: io.clone(),
+        playing: AtomicBool::new(playing),
+    });
+    (io, speaker)
+}
+
+#[tokio::test]
+async fn reading_a_reply_aloud_is_neither_timed_out_nor_taken_over() {
+    let (io, speaker) = transcriber_with_speaker(false);
+    let control = start_control(
+        ControlConfig {
+            model_timeout: Duration::from_secs(1),
+            ..config()
+        },
+        io.clone(),
+        io.clone(),
+        Some(speaker.clone()),
+        ModelBundle {
+            speech: io.clone(),
+            brain: Arc::new(Spoken::new(io.clone(), Arc::new(|_: &str| Ok(vec![1; 10])))),
+            motor: io.clone(),
+            verify: io.clone(),
+            capabilities: io.capabilities,
+        },
+    )
+    .await
+    .unwrap();
+    io.microphones.lock().unwrap()[0]
+        .unbounded_send(vec![3])
+        .unwrap();
+    until_inputs(&io, 2).await;
+    let (_, brain) = io.brains.lock().unwrap()[0].clone();
+    brain
+        .unbounded_send(BrainEvent::TextDelta("Sono le 13.".into()))
+        .unwrap();
+    brain.unbounded_send(BrainEvent::Finished).unwrap();
+    until_logged(&io, "play").await;
+    // The model is done: its time limit no longer counts, and there is nothing
+    // to take the mouse back from.
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+    io.physical(InputKind::Motion { dx: 40., dy: 0. });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+    speaker.playing.store(false, Ordering::Relaxed);
+    until_state(&control, SessionState::Listening).await;
+    assert_eq!(io.microphones.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_transcriber_skips_the_room_echo_just_after_playback() {
+    let (io, speaker) = transcriber_with_speaker(true);
+    let control = start_control(
+        config(),
+        io.clone(),
+        io.clone(),
+        Some(speaker.clone()),
+        ModelBundle {
+            speech: io.clone(),
+            brain: io.clone(),
+            motor: io.clone(),
+            verify: io.clone(),
+            capabilities: io.capabilities,
+        },
+    )
+    .await
+    .unwrap();
+    let speak = || {
+        io.microphones.lock().unwrap()[0]
+            .unbounded_send(vec![3])
+            .unwrap()
+    };
+    // While the reply plays, and for a moment after it, the mic hears the room.
+    speak();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    speaker.playing.store(false, Ordering::Relaxed);
+    speak();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        io.brains.lock().unwrap().is_empty(),
+        "echo became a command"
+    );
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    speak();
+    until_state(&control, SessionState::Running).await;
+    assert_eq!(io.brains.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]

@@ -134,7 +134,8 @@ From a terminal, on any system:
    ```
 
 **"Paused — you have control" right after you speak** has two causes. You
-touched the mouse or keyboard, which is meant to pause it: press Resume. Or the
+touched the mouse or keyboard while it was working, which is meant to pause it:
+press Resume, because the microphone is off until you do. Or the
 model failed, and the reason is printed just before: `HTTP 401` or "check the
 API key" is a key the provider rejects, "out of credit" is an account with no
 balance (Gemini Live and DeepSeek both bill ahead). In the settings window the
@@ -158,7 +159,10 @@ it does for typed commands.
 It listens for the language of Windows, Italian or English. For another one,
 or `auto`, put `language = "es"` in `~/.config/handsoff/settings.toml`. On a
 laptop CPU a short command is ready one to four seconds after you stop
-speaking. That is slower than Gemini Live, and there is no spoken reply.
+speaking, which is slower than Gemini Live. Answers are read aloud by the
+Windows voice of your display language, about a second after they are ready. The
+microphone is off while an answer plays and for half a second after it, so
+HandsOff does not take its own voice for a command.
 
 From a terminal, point a session at any OpenAI-compatible transcriber:
 `HANDSOFF_STT_ENDPOINT=http://127.0.0.1:8080/v1 handsoff run`.

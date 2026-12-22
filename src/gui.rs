@@ -141,7 +141,7 @@ const ITALIAN: Text = Text {
     usage: "Come lo usi",
     typing: "Scrivo i comandi",
     voice: "Parlo, gratis (Whisper sul computer + DeepSeek)",
-    voice_gemini: "Parlo con Gemini Live (a pagamento, risponde a voce)",
+    voice_gemini: "Parlo con Gemini Live (a pagamento)",
     dry_run: "Prova: mostra cosa farebbe, senza cliccare niente",
     agents: "Claude Code e altri agenti (MCP)",
     agents_note: "Lascia che Claude Code, Codex o Cursor usino il computer tramite HandsOff.",
@@ -187,7 +187,7 @@ const ENGLISH: Text = Text {
     usage: "How you use it",
     typing: "I type commands",
     voice: "I speak, free (Whisper on this computer + DeepSeek)",
-    voice_gemini: "I speak with Gemini Live (paid, answers aloud)",
+    voice_gemini: "I speak with Gemini Live (paid)",
     dry_run: "Rehearsal: show what it would do, click nothing",
     agents: "Claude Code and other agents (MCP)",
     agents_note: "Let Claude Code, Codex or Cursor use the computer through HandsOff.",
@@ -232,7 +232,7 @@ fn text() -> &'static Text {
 
 enum Event {
     Line(String),
-    /// What the session wrote on its error output: worth bringing the window back for.
+    /// An error the session wrote: worth bringing the window back for.
     Problem(String),
     Running,
     Ended(Option<i32>),
@@ -943,7 +943,7 @@ impl App {
             let queue = self.queue.clone();
             std::thread::spawn(move || {
                 for line in BufReader::new(reader).lines().map_while(Result::ok) {
-                    let event = if problems {
+                    let event = if problems && settings::is_problem(&line) {
                         Event::Problem(line)
                     } else {
                         Event::Line(line)
