@@ -43,6 +43,21 @@ fn ms(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1000.
 }
 
+fn executed(started_at: Instant) -> ResultMsg {
+    ResultMsg::Executed {
+        receipt: Receipt {
+            observation_id: 0,
+            started_at,
+            completed_at: Instant::now(),
+        },
+        timings: Timings {
+            queued: Duration::ZERO,
+            grounding: None,
+            execution: started_at.elapsed(),
+        },
+    }
+}
+
 #[tokio::test]
 #[ignore = "requires a live DeepSeek account"]
 async fn deepseek_fast_and_reasoning_tool_round_trip() {
@@ -85,21 +100,9 @@ async fn deepseek_fast_and_reasoning_tool_round_trip() {
                     tool_ms = Some(ms(start));
                     let started_at = Instant::now();
                     tokio::time::sleep(delay).await;
-                    let result = ResultMsg::Executed {
-                        receipt: Receipt {
-                            observation_id: 0,
-                            started_at,
-                            completed_at: Instant::now(),
-                        },
-                        timings: Timings {
-                            queued: Duration::ZERO,
-                            grounding: None,
-                            execution: started_at.elapsed(),
-                        },
-                    };
                     tx.send(BrainInput::ToolResult {
                         command_id: envelope.command_id,
-                        result,
+                        result: executed(started_at),
                     })
                     .await
                     .unwrap();
@@ -138,6 +141,14 @@ async fn deepseek_opens_what_an_italian_sentence_asks_for() {
         ("Apri fatto cotidiano punto it", "ilfattoquotidiano.it"),
         ("Vai su digitstudio.it", "digitstudio.it"),
         ("Ho il browser davanti, mettilo a schermo intero.", "f11"),
+        // Two sentences to the ear, one request.
+        ("Apri YouTube. E cerca Ligabue.", "youtube.com/results"),
+        (
+            "Cerca le previsioni del tempo di Roma.",
+            "google.com/search",
+        ),
+        ("Alza un po' il volume.", "volumeup"),
+        ("Che ore sono?", ""),
         // A fragment: to be asked about, not acted on.
         ("Ma è che non so che parla, so che da...", ""),
     ] {
@@ -152,7 +163,20 @@ async fn deepseek_opens_what_an_italian_sentence_asks_for() {
         let opened = loop {
             match output.try_next().await.unwrap() {
                 Some(BrainEvent::TextDelta(delta)) => said.push_str(&delta),
-                Some(BrainEvent::Update { update, .. }) => break format!("{update:?}"),
+                Some(BrainEvent::Update { update, envelope }) => {
+                    if matches!(update, Update::SemanticAction { .. }) {
+                        // Opening it was all there was to do.
+                        tx.send(BrainInput::ToolResult {
+                            command_id: envelope.command_id,
+                            result: executed(Instant::now()),
+                        })
+                        .await
+                        .unwrap();
+                        let next = output.try_next().await.unwrap();
+                        assert_eq!(next, Some(BrainEvent::Finished), "{sentence}");
+                    }
+                    break format!("{update:?}");
+                }
                 Some(BrainEvent::Finished) if wanted.is_empty() => break String::new(),
                 other => panic!("{sentence}: said {said:?}, then {other:?}"),
             }
@@ -161,7 +185,7 @@ async fn deepseek_opens_what_an_italian_sentence_asks_for() {
             "{sentence} -> {opened} ({:.0} ms), said {said:?}",
             ms(start)
         );
-        assert!(!said.contains("you"), "answered in English: {said}");
+        assert!(!said.contains(" you"), "answered in English: {said}");
         assert!(
             opened.to_lowercase().contains(wanted) && opened.is_empty() == wanted.is_empty(),
             "{opened}"

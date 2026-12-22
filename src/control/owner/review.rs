@@ -5,6 +5,8 @@ use super::*;
 pub(super) struct Pending {
     pub prompt: ReviewPrompt,
     pub update: Update,
+    /// What it would press, when that is why it was held.
+    held: Option<String>,
     tool_id: Option<String>,
     withdrawn: bool,
 }
@@ -24,6 +26,7 @@ impl Owner {
     pub(super) fn propose(
         &mut self,
         update: Update,
+        held: Option<String>,
         summary: String,
         mut reply: Destination,
         review_id: u64,
@@ -53,6 +56,7 @@ impl Owner {
                 summary,
             },
             update,
+            held,
             tool_id: reply.command_id.take(),
             withdrawn: false,
         });
@@ -80,11 +84,11 @@ impl Owner {
         if self.status.review_id != Some(id) {
             return Err(ControlError::InvalidRequest("No matching review".into()));
         }
-        self.interrupt(Paused).await
+        self.stand_down().await
     }
 
     async fn refuse_withdrawn(&mut self, reply: Destination) {
-        let _ = self.interrupt(Paused).await;
+        let _ = self.stand_down().await;
         self.respond(
             reply,
             Ok(ResultMsg::Failed(
@@ -113,11 +117,16 @@ impl Owner {
         let mut scene = self.scene();
         scene.pill = PillState::Running;
         let context = self.hud_context();
+        let recheck = if self.hands_free() {
+            gate::recheck_spoken
+        } else {
+            gate::recheck
+        };
         self.job = Some(Box::pin(async move {
             let result = async {
                 let before = work.last.clone().expect("review has a baseline");
                 let after = work.capture(work.capture_request.clone()).await?;
-                let gate = gate::recheck(&before, &after);
+                let gate = recheck(&before, &after);
                 if gate == Gate::Allow {
                     work.wait(work.overlay.present_hud(scene, context)).await?;
                 }
@@ -146,15 +155,33 @@ impl Owner {
         self.status.review_id = None;
         let result = match result {
             Ok(Gate::Allow) if Instant::now() < pending.prompt.deadline => {
-                self.status.state = Running;
-                self.execute(pending.update, reply);
-                return;
+                // The picture may have moved on. What would be pressed may not.
+                let update = if self.hands_free() {
+                    let aimed = self.aim(pending.update).await.ok();
+                    aimed.and_then(|(update, held)| (held == pending.held).then_some(update))
+                } else {
+                    Some(pending.update)
+                };
+                if let Some(update) = update {
+                    self.status.state = Running;
+                    self.execute(update, reply);
+                    return;
+                }
+                Ok(ResultMsg::Failed(
+                    crate::ui_copy::ERR_DRIFT_CANCELLED.into(),
+                ))
             }
             Ok(Gate::Block(reason)) => Ok(ResultMsg::Failed(reason)),
             Ok(_) => Ok(ResultMsg::Failed("Review expired".into())),
             Err(err) => Err(err),
         };
-        let _ = self.interrupt(Paused).await;
+        if let (true, None, Ok(ResultMsg::Failed(reason))) =
+            (self.hands_free(), &reply.caller, &result)
+        {
+            // Said out loud, the answer has no caller to give the reason to.
+            self.report_error(reason);
+        }
+        let _ = self.stand_down().await;
         self.respond(reply, result);
     }
 }

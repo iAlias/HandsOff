@@ -135,6 +135,12 @@ fn virtual_key(key: &str) -> Option<u16> {
         "pageup" => VK_PRIOR,
         "pagedown" => VK_NEXT,
         "capslock" => VK_CAPITAL,
+        "volumeup" => VK_VOLUME_UP,
+        "volumedown" => VK_VOLUME_DOWN,
+        "volumemute" => VK_VOLUME_MUTE,
+        "mediaplaypause" => VK_MEDIA_PLAY_PAUSE,
+        "medianexttrack" => VK_MEDIA_NEXT_TRACK,
+        "mediaprevtrack" => VK_MEDIA_PREV_TRACK,
         name if name.len() == 1 => {
             let byte = name.as_bytes()[0];
             if byte.is_ascii_alphanumeric() {

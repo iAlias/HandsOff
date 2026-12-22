@@ -24,7 +24,7 @@ mod gui;
 mod headless;
 mod interactive;
 #[cfg(windows)]
-mod whisper;
+mod voice;
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 

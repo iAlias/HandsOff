@@ -1,9 +1,10 @@
 //! The only writer of session state. Slow work is polled alongside input and
 //! HUD events. A second operation cannot start until the first one has drained.
 use std::collections::VecDeque;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use futures::{StreamExt, future::BoxFuture, stream::BoxStream};
+use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -24,6 +25,8 @@ use review::Pending;
 
 const MAX_AUDIO_CHUNKS: usize = 512;
 const MAX_AUDIO_SAMPLES: usize = 24_000 * 60;
+/// How long a session that is spoken to stays without its microphone.
+const REOPEN_MICROPHONE: Duration = Duration::from_secs(2);
 
 type Job = BoxFuture<'static, (Work, Completion)>;
 
@@ -40,11 +43,14 @@ async fn next_work(
     job: &mut Option<Job>,
     speech: &mut Option<Microphone>,
     has_pending: bool,
+    hands_free: bool,
 ) -> TurnWork {
     let has_job = job.is_some();
     let busy = has_job || playback.is_some() || has_pending;
     let has_dialogue = dialogue.is_some();
-    let speech_ready = speech.is_some() && !has_pending && (!has_job || has_dialogue);
+    // A spoken session hears the answer to its own question.
+    let speech_ready =
+        speech.is_some() && (!has_pending || hands_free) && (!has_job || has_dialogue);
     let audio_sink = dialogue
         .as_ref()
         .filter(|_| playback.is_some() && speech_ready)
@@ -129,7 +135,22 @@ pub(super) struct Owner {
     audio_queue: VecDeque<Vec<i16>>,
     dialogue: Option<Dialogue>,
     speech: Option<Microphone>,
+    hearing: Arc<Hearing>,
+    reopen_at: Option<Instant>,
+    /// The words being read put an end to some work.
+    cut_short: bool,
+    /// The request in hand, until something is done about it.
+    untouched: Option<Arc<str>>,
+    /// Why the last sentence could not be read.
+    speech_error: Option<String>,
     playback: Option<BoxFuture<'static, Result<(), AudioError>>>,
+}
+
+/// Whether the microphone gives sound. Only its reader can tell.
+#[derive(Default)]
+struct Hearing {
+    lost: AtomicBool,
+    back: Notify,
 }
 
 impl Owner {
@@ -175,6 +196,11 @@ impl Owner {
             audio_queue: VecDeque::new(),
             dialogue: None,
             speech: None,
+            hearing: Arc::default(),
+            reopen_at: None,
+            cut_short: false,
+            untouched: None,
+            speech_error: None,
             playback: None,
         }
     }
@@ -203,11 +229,22 @@ impl Owner {
                 .filter(|_| !self.only_speaking());
             let backlogged = self.dialogue.as_ref().and_then(Dialogue::backlogged);
             let has_pending = self.pending.is_some();
+            let hands_free = self.hands_free();
+            // Whatever closed its microphone, a spoken session opens another.
+            let deaf = hands_free
+                && self.speech.is_none()
+                && !matches!(self.status.state, Editing | Terminated);
+            self.reopen_at = deaf.then(|| {
+                self.reopen_at
+                    .unwrap_or_else(|| Instant::now() + REOPEN_MICROPHONE)
+            });
+            let reopen_at = self.reopen_at;
+            let hearing = self.hearing.clone();
             let can_request = self.job.is_none();
             let has_work = self.dialogue.is_some()
                 || self.job.is_some()
                 || self.playback.is_some()
-                || (self.speech.is_some() && !has_pending);
+                || (self.speech.is_some() && (!has_pending || hands_free));
             tokio::select! {
                 biased;
                 _ = async { tokio::time::sleep_until(deadline.unwrap()).await }, if deadline.is_some() => {
@@ -235,6 +272,7 @@ impl Owner {
                     &mut self.job,
                     &mut self.speech,
                     has_pending,
+                    hands_free,
                 ), if has_work => match work {
                     TurnWork::Dialogue(event) => self.brain_event(event).await,
                     TurnWork::Playback(result) => {
@@ -297,6 +335,20 @@ impl Owner {
                     None => break,
                 },
                 _ = tokio::time::sleep(Duration::from_millis(50)), if draining_audio => {}
+                _ = async { tokio::time::sleep_until(reopen_at.unwrap()).await }, if reopen_at.is_some() => {
+                    self.reopen_at = None;
+                    if self.status.state == Paused {
+                        let _ = self.resume().await;
+                    } else {
+                        self.listen();
+                    }
+                }
+                () = hearing.back.notified() => {
+                    if self.status.state == Ready && self.speech.is_some() {
+                        self.status.state = Listening;
+                        let _ = self.present().await;
+                    }
+                }
             }
         }
         let _ = self.interrupt(Terminated).await;
@@ -340,7 +392,11 @@ impl Owner {
             }
             OverlayEvent::CancelEdit => {
                 if self.status.state == Editing {
-                    let _ = self.interrupt(Paused).await;
+                    let _ = if self.hands_free() {
+                        self.resume().await
+                    } else {
+                        self.interrupt(Paused).await
+                    };
                 }
             }
             OverlayEvent::ResumeClicked => {
@@ -370,6 +426,11 @@ impl Owner {
         let running = (self.status.state == Running && !self.only_speaking())
             || (self.status.state == Listening
                 && self.takeover_until.is_some_and(|until| event.at <= until));
+        // Whoever speaks still has a hand on the mouse, and other things to do
+        // until something happens. That is in the way of an action only.
+        let hands_free = self.hands_free();
+        let thinking = hands_free && self.active_command.is_none();
+        let running = running && !(thinking && self.untouched.is_some());
         let takeover = match event.kind {
             InputKind::Key { key, pressed: true }
                 if key.eq_ignore_ascii_case("Escape") || key.eq_ignore_ascii_case("Esc") =>
@@ -388,7 +449,9 @@ impl Owner {
             }
             InputKind::Key { pressed, .. } => pressed,
             // While reviewing, the user owns the pointer and must reach the Pill.
-            InputKind::Motion { dx, dy } => running && dx.hypot(dy) > self.config.deadband_px,
+            InputKind::Motion { dx, dy } => {
+                running && !thinking && dx.hypot(dy) > self.config.deadband_px
+            }
             InputKind::Button {
                 pressed,
                 on_overlay,
@@ -397,7 +460,27 @@ impl Owner {
             InputKind::Scroll { delta } => delta != 0,
         };
         if takeover && (running || self.status.state == Reviewing) {
-            let _ = self.interrupt(Paused).await;
+            if hands_free {
+                self.report_error(crate::ui_copy::TAKEN_OVER);
+            }
+            let _ = self.stand_down().await;
+        }
+    }
+
+    /// Commands come by voice, through a transcriber.
+    fn hands_free(&self) -> bool {
+        let models = &self.models.capabilities;
+        self.audio.is_some() && models.speech_input && !models.brain_audio_input
+    }
+
+    /// Drop the work in hand. A session that is typed to then waits for its
+    /// user to resume. One that is spoken to keeps listening: nobody says
+    /// "resume" to something that does not hear.
+    async fn stand_down(&mut self) -> Result<(), ControlError> {
+        if self.hands_free() {
+            self.interrupt_speech().await
+        } else {
+            self.interrupt(Paused).await
         }
     }
 
@@ -444,7 +527,7 @@ impl Owner {
 
     async fn pause_with_error(&mut self, error: impl std::fmt::Display) {
         self.report_error(error);
-        let _ = self.interrupt(Paused).await;
+        let _ = self.stand_down().await;
     }
 
     async fn interrupt(&mut self, state: SessionState) -> Result<(), ControlError> {
@@ -563,12 +646,15 @@ impl Owner {
     async fn complete(&mut self, completion: Completion) {
         match completion {
             Completion::Prompt(reply, result) => {
-                if let Ok(BrainInput::Text(text)) = &result {
+                if let (Ok(BrainInput::Text(text)), Some(seen)) = (&result, &self.last) {
                     let caps = self.desktop.capabilities();
-                    let active = self.last.as_ref().and_then(|o| o.active_window.as_ref());
+                    let active = seen.active_window.as_ref();
+                    let fills_screen = active
+                        .and_then(|window| window.bounds)
+                        .map(|window| seen.monitors.iter().any(|m| m.bounds == window));
                     if caps.capture
                         && caps.input_injection
-                        && let Some(update) = instant::parse_browser(text, active)
+                        && let Some(update) = instant::parse_browser(text, active, fills_screen)
                     {
                         self.submit_instant(update, reply).await;
                         return;
@@ -731,12 +817,12 @@ impl Owner {
         }
         self.status.next_seq += 1;
         if matches!(update, Update::Ready(Action::Stop) | Update::Cancelled(_)) {
-            let state = if matches!(update, Update::Cancelled(_)) {
-                Paused
+            let result = if matches!(update, Update::Cancelled(_)) {
+                self.stand_down().await
             } else {
-                Terminated
+                self.interrupt(Terminated).await
             };
-            let result = self.interrupt(state).await.map(|_| self.ack());
+            let result = result.map(|_| self.ack());
             self.respond(reply, result);
             return;
         }
@@ -748,11 +834,13 @@ impl Owner {
             }
         };
         let review_id = self.status.next_seq - 1;
-        let mut gate = gate::classify(&update, review_id, self.config.review_timeout);
+        // Reading a question and saying the answer takes longer than a click.
+        let patience = self.config.review_timeout * if self.hands_free() { 2 } else { 1 };
+        let mut gate = gate::classify(&update, review_id, patience);
         if held.is_some() && gate == Gate::Allow {
             gate = Gate::Review {
                 review_id,
-                deadline: Instant::now() + self.config.review_timeout,
+                deadline: Instant::now() + patience,
             };
         }
         if let Gate::Block(reason) = gate {
@@ -776,11 +864,11 @@ impl Owner {
             review_id,
         } = gate
         {
-            let summary = match held {
-                Some(what) => gate::held_summary(&update, &what),
+            let summary = match &held {
+                Some(what) => gate::held_summary(&update, what),
                 None => gate::summary(&update),
             };
-            self.propose(update, summary, reply, review_id, deadline);
+            self.propose(update, held, summary, reply, review_id, deadline);
             return;
         }
         self.execute(update, reply);
@@ -795,6 +883,9 @@ impl Owner {
         }
         let mut work = self.work();
         let instant = self.instant_turn;
+        if instant || gate::acts_on_desktop(&update) {
+            self.untouched = None;
+        }
         let presentation = (entering || instant).then(|| (self.scene(), self.hud_context()));
         let cues = self.feedback();
         let fragment = matches!(update, Update::Begin(_) | Update::Delta(_));

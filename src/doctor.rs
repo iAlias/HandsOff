@@ -407,6 +407,8 @@ async fn models(report: &mut Report, config: &RoutingConfig) {
         keys.extend(profile.credential_env());
         if let Ok(endpoint) = profile.endpoint_url()
             && let Ok(mut url) = Url::parse(endpoint)
+            // "C:\voice" parses too, with a drive for a scheme.
+            && url.has_host()
         {
             url.set_path("/");
             endpoints.insert(url);

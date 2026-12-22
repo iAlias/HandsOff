@@ -61,7 +61,7 @@ ovunque.
 | **Dry run** | Vedi cosa verrebbe cliccato e scritto. Non viene inviato nulla. |
 | **Italiano** | Parole distruttive, comandi istantanei e `apri <url>`. |
 | **Finestra delle impostazioni** | Doppio clic su `handsoff.exe`: chiavi API, scrivere o parlare, Claude Code, tutto in una finestra. Niente terminale. |
-| **Voce gratuita** | Parli senza pagare Gemini: whisper.cpp trascrive sul tuo computer e DeepSeek capisce. Si scarica una volta, circa 200 MB. |
+| **Voce gratuita** | Parli senza pagare Gemini: Parakeet trascrive sul tuo computer e DeepSeek capisce. Si scarica una volta, circa 420 MB. Resta in ascolto finché non chiudi la sessione. |
 | **Pallina di stato** | Un pallino in alto sullo schermo e nient'altro: caldo mentre ascolta, freddo mentre lavora, fermo quando aspetta. Cliccalo per scrivere o per fermarlo. |
 
 I campi password non vengono mai letti: si raccolgono solo nomi, ruoli,
@@ -105,7 +105,8 @@ computer, o a voce con Gemini Live. Lì puoi anche collegare Claude Code.
 Non c'è niente da digitare in un terminale. **Avvia HandsOff** mostra poi un
 pallino in alto sullo schermo. In modalità voce basta parlare. Per scrivere clicca
 il pallino: si apre in una barra con la casella di testo e **Stop**, e torna un
-pallino quando premi Invio. Chiudere la finestra termina la sessione.
+pallino quando premi Invio. Chiudere la finestra termina la sessione. Se la tua
+rete non raggiunge il modello, la finestra te lo dice appena premi Avvia.
 
 ![HandsOff sullo schermo: pronto, in ascolto, al lavoro, mentre scrivi, in attesa di Confirm, in pausa](docs/hud.png)
 
@@ -140,14 +141,16 @@ Da terminale, su qualsiasi sistema:
    handsoff run
    ```
 
-**"Paused — you have control" subito dopo che parli** ha due cause. Hai toccato
-il mouse o la tastiera mentre lavorava, e la pausa è voluta: premi Resume, perché
-fino ad allora il microfono è spento. Oppure il modello ha
-dato errore, e il motivo è scritto subito prima: `HTTP 401` o "check the API
-key" è una chiave che il fornitore rifiuta, "out of credit" è un account senza
-credito (Gemini Live e DeepSeek si pagano in anticipo). Nella finestra delle
-impostazioni il motivo compare nel riquadro del registro, e la finestra torna in
-primo piano se era ridotta a icona.
+**"Paused — you have control"** compare quando scrivi i comandi o parli con Gemini
+Live, e ha due cause. Hai toccato il mouse o la tastiera mentre lavorava, e la
+pausa è voluta: premi Resume. Oppure il modello ha dato errore, e il motivo è
+scritto subito prima: `HTTP 401` o "check the API key" è una chiave che il
+fornitore rifiuta, "out of credit" è un account senza credito (Gemini Live e
+DeepSeek si pagano in anticipo), "cannot be reached" è una rete che blocca il
+fornitore: accendi la VPN, o spegnila. Nella finestra delle impostazioni il motivo
+compare nel riquadro del registro, e la finestra torna in primo piano se era
+ridotta a icona. Con la [voce gratuita](#voce-gratuita) la sessione non va in
+pausa: dice il motivo e continua ad ascoltare.
 
 Per scegliere un modello preciso, scarica
 [`handsoff.windows.toml`](handsoff.windows.toml), metti il suo id API in
@@ -157,27 +160,44 @@ Per scegliere un modello preciso, scarica
 ## Voce gratuita
 
 **Parlo, gratis** nella finestra delle impostazioni richiede solo la chiave
-DeepSeek. La prima volta che premi Avvia scarica il server di whisper.cpp
-(9 MB, dalla sua release su GitHub), il modello multilingue "small" (190 MB) e un
-rilevatore di voce (meno di 1 MB, entrambi da Hugging Face) in
-`~/.config/handsoff/voice`. Prima che giri qualcosa, tutti vengono confrontati con uno SHA-256 scritto nel programma, e un file che non
-corrisponde viene cancellato. Il server ascolta solo su 127.0.0.1 e si ferma con
-la sessione, o con la finestra se questa si blocca. La tua voce resta sul
-computer: a DeepSeek arriva il testo, come per i comandi scritti.
+DeepSeek. La prima volta che premi Avvia scarica il programma di whisper.cpp
+(9 MB, dalla sua release su GitHub) e il modello Parakeet di NVIDIA (416 MB, da
+Hugging Face) in `~/.config/handsoff/voice`. Prima che giri qualcosa, entrambi
+vengono confrontati con uno SHA-256 scritto nel programma, e un file che non
+corrisponde viene cancellato. Non c'è nessun server: il programma legge una frase
+alla volta e finisce con la sessione. La tua voce resta sul computer: a DeepSeek
+arriva il testo, come per i comandi scritti.
 
-Ascolta la lingua di Windows, italiano o inglese. Per un'altra lingua, o per
-`auto`, scrivi `language = "es"` in `~/.config/handsoff/settings.toml`. Sulla CPU
-di un portatile un comando breve è pronto circa tre secondi dopo che hai smesso di
-parlare, quindi più lentamente che con Gemini Live. Colpi e ronzii vengono scartati
-prima della trascrizione, e un suono che non è fatto di parole non interrompe il
+**La sessione ascolta finché non la chiudi.** Un errore, un microfono scollegato o
+una mano sul mouse non la rendono sorda: dice che cosa è successo e continua.
+
+| Dici | Succede |
+|---|---|
+| `fermati`, `basta`, `lascia stare` | Lascia perdere quello che sta facendo. `stop` e `annulla` fanno lo stesso mentre lavora. |
+| `confermo`, `sì` | Esegue l'azione per cui ti ha chiesto conferma, se la finestra e il controllo sono ancora quelli. |
+| `no`, `annulla`, o un'altra richiesta | Non la esegue. |
+| "Vai su…" e una pausa | Aspetta il resto della frase. |
+| "Apri YouTube", poi "e cerca Ligabue" | Una richiesta sola, se ancora non aveva iniziato. |
+
+Finché sta pensando puoi usare mouse e tastiera. Se li tocchi quando ha già
+iniziato ad agire si ferma, lo scrive nel registro e torna ad ascoltare. Colpi e
+ronzii vengono scartati, e un suono che non è fatto di parole non interrompe il
 lavoro in corso. Un sito o un nome sentito male lo corregge DeepSeek dal suono:
 "fatto cotidiano punto it" apre comunque `ilfattoquotidiano.it`. Le risposte le
-legge ad alta voce la voce di Windows nella tua lingua, circa un secondo dopo che
-sono pronte. Il microfono è spento mentre la risposta suona e per mezzo secondo
-dopo, così HandsOff non scambia la propria voce per un comando.
+legge ad alta voce la voce di Windows nella tua lingua. Il microfono è spento
+mentre la risposta suona e per mezzo secondo dopo, così HandsOff non scambia la
+propria voce per un comando.
 
-Da terminale, collega una sessione a qualsiasi trascrittore compatibile con
-OpenAI: `HANDSOFF_STT_ENDPOINT=http://127.0.0.1:8080/v1 handsoff run`.
+> [!NOTE]
+> Non c'è una parola di attivazione: finché la sessione è aperta, qualunque frase
+> detta nella stanza è un comando, anche quella di un'altra persona o della TV.
+
+Ascolta la lingua di Windows, italiano o inglese. Parakeet capisce 25 lingue
+europee: per un'altra scrivi `language = "es"`, o `auto`, in
+`~/.config/handsoff/settings.toml`. Per le lingue che non conosce, o da terminale,
+collega la sessione a qualsiasi trascrittore compatibile con OpenAI, per esempio
+il server di whisper.cpp:
+`HANDSOFF_STT_ENDPOINT=http://127.0.0.1:8080/v1 handsoff run`.
 
 ## Come funziona
 
@@ -203,13 +223,17 @@ flowchart LR
 ## Comandi istantanei
 
 Vengono eseguiti in locale, senza chiamare un modello. Schede, cronologia,
-ricarica, seleziona tutto e cerca valgono solo con un browser in primo piano.
+ricarica, seleziona tutto, cerca, inizio e fondo pagina e schermo intero valgono
+solo con un browser in primo piano. Le frasi italiane vengono riconosciute anche se
+sentite un po' male: "Scorin basso" è `scorri in basso`.
 
 | Italiano | English |
 |---|---|
-| `scorri su` / `scorri giù` (anche con un numero: `scorri giù 5`) | `scroll up` / `scroll down` |
+| `scorri su` / `scorri giù` (anche con un numero: `scorri giù 5`), `scorri in basso` | `scroll up` / `scroll down` |
 | `pagina su` / `pagina giù` | `page up` / `page down` |
+| `vai in cima` / `vai in fondo` | `top of the page` / `bottom of the page` |
 | `scheda successiva` / `scheda precedente` | `next tab` / `previous tab` |
+| `nuova scheda` / `chiudi la scheda` / `riapri la scheda` | `new tab` / `close tab` / `reopen tab` |
 | `indietro` / `avanti` | `back` / `forward` |
 | `ricarica`, `aggiorna la pagina` | `reload` |
 | `seleziona tutto` | `select all` |
@@ -217,16 +241,18 @@ ricarica, seleziona tutto e cerca valgono solo con un browser in primo piano.
 | `pulisci lo schermo` | `clear screen` |
 | `apri https://…` | `open https://…` |
 | `apri il browser` (quello predefinito) | `open the browser` |
-| `metti a schermo intero` (in un browser) | `full screen` |
+| `metti a schermo intero` / `esci dallo schermo intero` | `full screen` / `exit full screen` |
 
 ## Sicurezza
 
-- **Stop immediato**: tocca il mouse o la tastiera e HandsOff si mette in pausa.
+- **Stop immediato**: tocca il mouse o la tastiera mentre agisce e HandsOff si
+  ferma. Con la voce gratuita basta anche dire "fermati".
   Esc due volte, oppure il pallino e poi **Stop**, chiude la sessione, e il pallino
   sparisce dallo schermo. Esc due volte ferma tutte le sessioni di HandsOff, anche
   quelle di Claude Code.
 - **Conferma prima del danno**: un'azione trattenuta aspetta un clic fisico su
-  **Confirm** nell'HUD e viene scartata dopo 10 secondi. Nessuna richiesta MCP e
+  **Confirm** nell'HUD e viene scartata dopo 10 secondi. Con la voce gratuita vale
+  anche un "confermo" detto al microfono, entro 20 secondi. Nessuna richiesta MCP e
   nessuna risposta di un modello può confermarla.
 
 | Cosa viene trattenuto | Dove |
@@ -237,7 +263,7 @@ ricarica, seleziona tutto e cerca valgono solo con un browser in primo piano.
 | OK, Sì, Continua, Procedi… in una finestra il cui testo è distruttivo o dice che non si può annullare | Windows |
 
 - **Cosa esce dal tuo computer**: le schermate e la tua richiesta vanno solo al
-  modello che scegli. Con Ollama e Whisper in locale non esce nulla.
+  modello che scegli. Con Ollama e la voce gratuita non esce nulla.
 
 Il controllo riconosce delle parole. È una rete minima, non una garanzia: vedi
 [Limiti noti](#limiti-noti).
@@ -308,6 +334,7 @@ più.
   1080p scalato oltre il 150%.
 - La voce gratuita si attiva solo dalla finestra di Windows. Trascrive sulla
   CPU, e in una stanza rumorosa o con un comando di una parola può capire male.
+  Tiene occupati circa 420 MB di memoria mentre ascolta.
 - Il pallino non si può ancora trascinare: per abbassarlo c'è `--hud-top-offset`.
   Non segue il volume della voce.
 - Non è ancora stato provato su molti computer reali. I binari non sono firmati
@@ -342,6 +369,10 @@ il dry run riprendono idee da
 **[Freefall](https://github.com/walidboulanouar/freefall)** (MIT). I crediti di
 DeskDive (opendyv, open-skydive, OPENDIVE, Dexter) sono conservati in
 [NOTICE](NOTICE). Né HandsOff né questi progetti contengono codice di OpenAI.
+
+La voce gratuita usa **[whisper.cpp](https://github.com/ggml-org/whisper.cpp)** (MIT)
+e **[Parakeet TDT 0.6b v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3)** di
+NVIDIA (CC-BY-4.0), [convertito da ggml-org](https://huggingface.co/ggml-org/parakeet-GGUF).
 
 ## Licenza
 

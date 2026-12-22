@@ -317,6 +317,7 @@ impl Owner {
             BrainInput::Text(text) => Some(Arc::from(text.as_str())),
             _ => None,
         };
+        self.untouched = self.hud_command.clone();
         let mut work = self.work();
         let request = self.config.capture.clone();
         let scene = self.scene();
@@ -416,10 +417,10 @@ impl Owner {
             }
             return;
         }
-        self.interrupt_speech().await;
+        let _ = self.interrupt_speech().await;
     }
 
-    async fn interrupt_speech(&mut self) {
+    pub(super) async fn interrupt_speech(&mut self) -> Result<(), ControlError> {
         // Local STT owns the start of the next utterance, even after closing
         // the previous HTTP brain.
         let microphone = self.speech.take();
@@ -428,9 +429,9 @@ impl Owner {
         } else {
             Ready
         };
-        if self.interrupt(state).await.is_ok() {
-            self.speech = microphone;
-        }
+        self.interrupt(state).await?;
+        self.speech = microphone;
+        Ok(())
     }
 
     pub(super) fn respond(
@@ -652,13 +653,21 @@ impl Owner {
         let duplex = self.models.capabilities.brain_audio_input;
         let mut echo_until = Instant::now();
         let events = self.events.clone();
+        let hearing = self.hearing.clone();
         let pcm = audio
             .capture_16k()
-            .inspect(move |chunk| {
-                if let Err(error) = chunk {
+            .inspect(move |chunk| match chunk {
+                Ok(_) => {
+                    if hearing.lost.swap(false, Ordering::Relaxed) {
+                        hearing.back.notify_one();
+                    }
+                }
+                // Once, however many times it is then tried in vain.
+                Err(error) if !hearing.lost.swap(true, Ordering::Relaxed) => {
                     tracing::warn!("Microphone stopped. {error}");
                     let _ = events.send(SessionEvent::Error(error.to_string()));
                 }
+                Err(_) => {}
             })
             .take_while(|chunk| futures::future::ready(chunk.is_ok()))
             .filter_map(move |chunk| {
@@ -671,13 +680,15 @@ impl Owner {
                 futures::future::ready(chunk.ok().filter(|_| duplex || now >= echo_until))
             })
             .boxed();
+        let pcm = if duplex { pcm } else { buffered(pcm) };
         let ctx = self.context(CancellationToken::new());
         self.speech = Some(Microphone {
             _cancel: ctx.cancellation_token.clone().drop_guard(),
             onset: SpeechOnset::default(),
             events: self.models.speech.open(ctx, pcm),
         });
-        if self.status.state == Ready {
+        // One that was lost has to be heard first.
+        if self.status.state == Ready && !self.hearing.lost.load(Ordering::Relaxed) {
             self.status.state = Listening;
         }
     }
@@ -696,14 +707,27 @@ impl Owner {
                 self.partial(text);
                 return;
             }
-            Some(Ok(SpeechEvent::Final(text))) => {
+            Some(Ok(SpeechEvent::Final(mut text))) => {
                 self.partial(String::new());
+                self.speech_error = None;
                 if text.trim().is_empty() {
                     return;
                 }
                 let _ = self
                     .events
                     .send(SessionEvent::Heard(text.trim().to_owned()));
+                if self.hands_free() {
+                    let cut_short = std::mem::take(&mut self.cut_short);
+                    let before = self.untouched.take().filter(|_| cut_short);
+                    if self.answered(&text, cut_short).await {
+                        return;
+                    }
+                    // Half a sentence, or two requests in a row: the model was
+                    // still on the first when the rest came.
+                    if let Some(before) = before {
+                        text = format!("{before} {text}");
+                    }
+                }
                 if self.status.state == Running
                     || (self.desktop.capabilities().capture && instant::parse(&text).is_some())
                 {
@@ -749,8 +773,9 @@ impl Owner {
             }
             Some(Ok(SpeechEvent::SpeechStarted)) => {
                 self.partial(String::new());
-                if self.status.state == Running {
-                    self.interrupt_speech().await;
+                self.cut_short = self.status.state == Running;
+                if self.cut_short {
+                    let _ = self.interrupt_speech().await;
                 }
                 return;
             }
@@ -763,7 +788,14 @@ impl Owner {
             None | Some(Err(_)) => {
                 self.partial(String::new());
                 if let Some(Err(error)) = event {
-                    tracing::warn!("Voice input stopped. {error}");
+                    let error = error.to_string();
+                    if !self.hands_free() {
+                        tracing::warn!("Voice input stopped. {error}");
+                    } else if self.speech_error.as_ref() != Some(&error) {
+                        // Once, however many sentences it then fails to read.
+                        self.report_error(&error);
+                        self.speech_error = Some(error);
+                    }
                 }
                 self.speech = None;
                 if self.status.state == Listening {
@@ -777,6 +809,45 @@ impl Owner {
         self.status.state = Running;
         self.prepare_brain(prompt, None);
     }
+
+    /// Words that need no model: told to stop, or the answer to a question of
+    /// ours. Any other request takes the place of the question.
+    async fn answered(&mut self, text: &str, cut_short: bool) -> bool {
+        let asked = self.status.review_id.filter(|_| self.pending.is_some());
+        if instant::stops(text, cut_short || asked.is_some()) {
+            let _ = self.stand_down().await;
+            return true;
+        }
+        let Some(id) = asked else {
+            return false;
+        };
+        match instant::agrees(text) {
+            Some(true) => self.confirm_review(id, Destination::default()).await,
+            _ => {
+                let _ = self.stand_down().await;
+            }
+        }
+        instant::agrees(text).is_some()
+    }
+}
+
+/// Speech goes on while a sentence is being understood, and the capture queue
+/// holds a sixth of a second. This one holds half a minute of 20 ms blocks.
+fn buffered(mut pcm: BoxStream<'static, Vec<i16>>) -> BoxStream<'static, Vec<i16>> {
+    let (tx, mut rx) = mpsc::channel(1_500);
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                () = tx.closed() => break,
+                block = pcm.next() => match block {
+                    Some(block) => drop(tx.try_send(block)),
+                    None => break,
+                },
+            }
+        }
+    });
+    stream::poll_fn(move |cx| rx.poll_recv(cx)).boxed()
 }
 
 const ECHO_TAIL: Duration = Duration::from_millis(500);

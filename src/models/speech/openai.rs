@@ -6,23 +6,32 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
+    time::Duration,
 };
 
 use futures::StreamExt;
+use tokio::time::Instant;
 use uuid::Uuid;
 
-use super::{Ctx, Input, ModelError, Output, Pcm, ProfileConfig, Speech, SpeechEvent};
+use super::{
+    Ctx, Input, ModelError, Output, Pcm, ProfileConfig, Speech, SpeechEvent,
+    parakeet::{Program, wav},
+};
 use crate::models::brain::transport::{Events, Records, Transport, invalid_response, output};
 
 const RATE: usize = 16_000;
 const BLOCK: usize = RATE / 50;
 const PRE_ROLL: usize = 4 * BLOCK; // 80 ms, including the first loud block
+/// The soft start of a word helps an engine that reads whole sentences.
+const LONG_PRE_ROLL: usize = 15 * BLOCK;
 const MIN_FLOOR: f32 = 160.0;
 const MAX_FLOOR: f32 = 512.0;
 const MAX_SAMPLES: usize = RATE * 30;
 const SILENCE: usize = RATE * 2 / 5;
 /// A whole sentence is worth waiting for when each one costs seconds to read.
 const PATIENT_SILENCE: usize = RATE * 7 / 10;
+/// After words that cannot end a request, such as "search for the".
+const REST_OF_SENTENCE: usize = RATE * 5 / 2;
 
 fn stream_rejected(message: &str) -> bool {
     let status = message
@@ -32,11 +41,19 @@ fn stream_rejected(message: &str) -> bool {
 }
 
 #[derive(Clone)]
+enum Reader {
+    Http {
+        transport: Transport,
+        model: String,
+        streaming: Arc<AtomicBool>,
+    },
+    Program(Arc<Program>),
+}
+
+#[derive(Clone)]
 pub(super) struct Transcriber {
-    transport: Transport,
-    model: String,
-    streaming: Arc<AtomicBool>,
-    /// whisper.cpp: slow, and it hears words in noise.
+    reader: Reader,
+    /// It runs here, reads whole sentences, and hears words in noise.
     local: bool,
 }
 
@@ -54,11 +71,20 @@ impl Transcriber {
             .clone()
             .unwrap_or_else(|| "gpt-4o-mini-transcribe".into());
         Ok(Self {
-            transport,
-            streaming: Arc::new(AtomicBool::new(model != "whisper-1")),
-            model,
+            reader: Reader::Http {
+                transport,
+                streaming: Arc::new(AtomicBool::new(model != "whisper-1")),
+                model,
+            },
             local: false,
         })
+    }
+
+    pub fn program(program: Program) -> Self {
+        Self {
+            reader: Reader::Program(Arc::new(program)),
+            local: true,
+        }
     }
 
     /// For a whisper.cpp server. A sound interrupts nothing until it turns out
@@ -68,16 +94,20 @@ impl Transcriber {
         self
     }
 
-    async fn transcribe(
-        &self,
-        pcm: &[i16],
-        events: &Events<SpeechEvent>,
-    ) -> Result<(), ModelError> {
-        let try_stream = self.streaming.load(Ordering::Relaxed);
+    /// The words of a recording. A service that streams them is heard as it goes.
+    async fn read(&self, pcm: &[i16], events: &Events<SpeechEvent>) -> Result<String, ModelError> {
+        let (transport, model, streaming) = match &self.reader {
+            Reader::Http {
+                transport,
+                model,
+                streaming,
+            } => (transport, model, streaming),
+            Reader::Program(program) => return program.read(pcm).await,
+        };
+        let try_stream = streaming.load(Ordering::Relaxed);
         let send = |stream| {
             let boundary = Uuid::new_v4().simple().to_string();
-            let request = self
-                .transport
+            let request = transport
                 .post("/audio/transcriptions")
                 .header(
                     "content-type",
@@ -85,7 +115,7 @@ impl Transcriber {
                 )
                 .body(multipart(
                     &boundary,
-                    &self.model,
+                    model,
                     self.local.then(|| audio_context(pcm.len())),
                     pcm,
                     stream,
@@ -109,16 +139,9 @@ impl Transcriber {
                 Some("transcript.text.done") | None => {
                     let final_text = record["text"].as_str().ok_or_else(invalid_response)?;
                     if retried_without_streaming {
-                        self.streaming.store(false, Ordering::Relaxed);
+                        streaming.store(false, Ordering::Relaxed);
                     }
-                    if self.local {
-                        if !is_speech(final_text) {
-                            return Ok(());
-                        }
-                        events.emit(SpeechEvent::SpeechStarted).await?;
-                    }
-                    events.emit(SpeechEvent::Final(final_text.into())).await?;
-                    return events.emit(SpeechEvent::SpeechEnded).await;
+                    return Ok(final_text.into());
                 }
                 _ => {}
             }
@@ -135,6 +158,34 @@ fn audio_context(samples: usize) -> usize {
     (samples.div_ceil(RATE / 50) + 64)
         .next_multiple_of(64)
         .clamp(256, 1500)
+}
+
+/// Nobody stops there: it was a breath, or the next word did not come at once.
+fn unfinished(text: &str) -> bool {
+    let text = text.to_lowercase();
+    let words: Vec<_> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let [rest @ .., last] = words.as_slice() else {
+        return false;
+    };
+    let before = rest.last().copied().unwrap_or("");
+    match *last {
+        // "Scorri su" and "zoom in" are whole.
+        "su" => !matches!(before, "scorri" | "pagina" | "più" | "torna"),
+        "in" => !matches!(before, "zoom" | "log" | "sign"),
+        "il" | "lo" | "la" | "gli" | "le" | "un" | "uno" | "una" | "di" | "del" | "dello"
+        | "della" | "dei" | "degli" | "delle" | "a" | "al" | "allo" | "alla" | "ai" | "agli"
+        | "alle" | "da" | "dal" | "dallo" | "dalla" | "nel" | "nello" | "nella" | "nei"
+        | "nelle" | "con" | "sul" | "sullo" | "sulla" | "sui" | "sulle" | "per" | "tra" | "fra"
+        | "e" | "ed" | "o" | "che" | "the" | "an" | "my" | "of" | "to" | "for" | "with" | "and"
+        | "or" => true,
+        // Verbs that need an object, unless they close a longer sentence.
+        "cerca" | "cercami" | "apri" | "aprimi" | "scrivi" | "vai" | "clicca" | "premi"
+        | "metti" | "chiudi" | "open" | "search" | "type" | "click" | "press" => words.len() < 3,
+        _ => false,
+    }
 }
 
 /// Whisper writes the credits of the films it was trained on, or a lone
@@ -171,7 +222,13 @@ fn block_level(block: &[i16]) -> (f32, usize) {
 }
 
 struct VoiceGate {
-    silence: usize,
+    /// How much silence ends a sentence, and how much is kept from before it.
+    patience: usize,
+    before: usize,
+    /// Read already, and still waiting for the rest.
+    held: Option<String>,
+    /// For one reading, not for the whole session.
+    limit: Duration,
     floor: f32,
     pre_roll: VecDeque<i16>,
     pending_samples: usize,
@@ -181,15 +238,31 @@ struct VoiceGate {
 }
 
 impl VoiceGate {
-    fn new(silence: usize) -> Self {
+    fn new(local: bool, limit: Duration) -> Self {
+        let (patience, before) = if local {
+            (PATIENT_SILENCE, LONG_PRE_ROLL)
+        } else {
+            (SILENCE, PRE_ROLL)
+        };
         Self {
-            silence,
+            patience,
+            before,
+            held: None,
+            limit,
             floor: MIN_FLOOR,
-            pre_roll: VecDeque::with_capacity(PRE_ROLL),
+            pre_roll: VecDeque::with_capacity(before),
             pending_samples: 0,
             in_speech: false,
             quiet: 0,
             samples: Vec::new(),
+        }
+    }
+
+    fn silence(&self) -> usize {
+        if self.held.is_some() {
+            REST_OF_SENTENCE
+        } else {
+            self.patience
         }
     }
 
@@ -218,7 +291,7 @@ impl VoiceGate {
         if level == 0.0 {
             self.pre_roll.clear();
         } else {
-            let excess = (self.pre_roll.len() + block.len()).saturating_sub(PRE_ROLL);
+            let excess = (self.pre_roll.len() + block.len()).saturating_sub(self.before);
             self.pre_roll.drain(..excess);
             self.pre_roll.extend(block);
         }
@@ -228,7 +301,9 @@ impl VoiceGate {
     // Digital silence can complete a pause partway through a block. Finish
     // at that exact sample even if the microphone sends nothing more.
     fn completes_pause(&self, block: &[i16]) -> bool {
-        self.in_speech && self.quiet + block.len() == self.silence && block.iter().all(|&s| s == 0)
+        self.in_speech
+            && self.quiet + block.len() == self.silence()
+            && block.iter().all(|&s| s == 0)
     }
 }
 
@@ -260,10 +335,11 @@ impl Transcriber {
         gate.quiet = if level < 2.0 * gate.floor {
             gate.quiet + block.len()
         } else {
+            gate.held = None;
             padding
         };
         // A full WAV leaves the gate and any partial pause intact.
-        gate.in_speech = gate.quiet < gate.silence;
+        gate.in_speech = gate.quiet < gate.silence();
         if !gate.in_speech || gate.samples.len() == MAX_SAMPLES {
             self.flush(gate, events).await?;
         }
@@ -275,24 +351,51 @@ impl Transcriber {
         gate: &mut VoiceGate,
         events: &Events<SpeechEvent>,
     ) -> Result<(), ModelError> {
+        if let Some(text) = gate.held.take() {
+            // Nothing more came: this was all of it.
+            self.publish(text, events).await?;
         // A pause can straddle the WAV limit. Its remainder alone isn't speech.
-        if gate.samples.len() > gate.quiet {
-            self.transcribe(&gate.samples, events).await?;
+        } else if gate.samples.len() > gate.quiet {
+            let reading = self.read(&gate.samples, events);
+            let text = tokio::time::timeout(gate.limit, reading)
+                .await
+                .map_err(|_| ModelError::DeadlineExceeded)??;
+            if self.local && unfinished(&text) {
+                // Read it again with the rest, which also tells how it ended.
+                gate.held = Some(text);
+                gate.in_speech = true;
+                return Ok(());
+            }
+            self.publish(text, events).await?;
         }
         gate.samples.clear();
         Ok(())
     }
+
+    async fn publish(&self, text: String, events: &Events<SpeechEvent>) -> Result<(), ModelError> {
+        if self.local {
+            if !is_speech(&text) {
+                return Ok(());
+            }
+            events.emit(SpeechEvent::SpeechStarted).await?;
+        }
+        events.emit(SpeechEvent::Final(text)).await?;
+        events.emit(SpeechEvent::SpeechEnded).await
+    }
 }
 
 impl Speech for Transcriber {
-    fn open(&self, ctx: Ctx, mut pcm: Input<Pcm>) -> Output<SpeechEvent> {
+    fn open(&self, mut ctx: Ctx, mut pcm: Input<Pcm>) -> Output<SpeechEvent> {
         let client = self.clone();
+        // The limit is for each reading. A quiet room is not a late answer.
+        let limit = ctx.deadline.saturating_duration_since(Instant::now());
+        ctx.deadline = Instant::now() + Duration::from_secs(u32::MAX.into());
         output(ctx, move |events| async move {
-            let mut gate = VoiceGate::new(if client.local {
-                PATIENT_SILENCE
-            } else {
-                SILENCE
-            });
+            if let Reader::Program(program) = &client.reader {
+                // Why it cannot start is told when there is something to read.
+                let _ = program.prepare().await;
+            }
+            let mut gate = VoiceGate::new(client.local, limit);
             let mut block = Vec::with_capacity(BLOCK);
             while let Some(frame) = pcm.next().await {
                 tokio::task::consume_budget().await;
@@ -311,7 +414,11 @@ impl Speech for Transcriber {
                 gate.samples.extend(gate.pre_roll.drain(..));
                 client.onset(&events).await?;
             }
-            client.flush(&mut gate, &events).await
+            client.flush(&mut gate, &events).await?;
+            if gate.held.is_some() {
+                client.flush(&mut gate, &events).await?;
+            }
+            Ok(())
         })
     }
 }
@@ -342,33 +449,49 @@ fn multipart(
         .bytes(),
     );
 
-    let size = (pcm.len() * 2) as u32;
-    bytes.extend(b"RIFF");
-    bytes.extend((36 + size).to_le_bytes());
-    bytes.extend(b"WAVEfmt ");
-    bytes.extend(16_u32.to_le_bytes());
-    bytes.extend(1_u16.to_le_bytes()); // PCM
-    bytes.extend(1_u16.to_le_bytes()); // mono
-    bytes.extend((RATE as u32).to_le_bytes());
-    bytes.extend((RATE as u32 * 2).to_le_bytes());
-    bytes.extend(2_u16.to_le_bytes());
-    bytes.extend(16_u16.to_le_bytes());
-    bytes.extend(b"data");
-    bytes.extend(size.to_le_bytes());
-    bytes.extend(pcm.iter().flat_map(|s| s.to_le_bytes()));
+    bytes.extend(wav(pcm));
     bytes.extend(format!("\r\n--{boundary}--\r\n").bytes());
     bytes
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{audio_context, is_speech, stream_rejected};
+    use super::{audio_context, is_speech, stream_rejected, unfinished};
 
     #[test]
     fn a_local_clip_is_read_at_its_own_length() {
         assert_eq!(audio_context(16_000), 256);
         assert_eq!(audio_context(16_000 * 10), 576);
         assert_eq!(audio_context(16_000 * 30), 1500);
+    }
+
+    #[test]
+    fn some_words_cannot_be_the_last_of_a_request() {
+        for more in [
+            "Vai su",
+            "Cerca le previsioni del.",
+            "Apri.",
+            "Adesso cerca",
+            "apri il",
+            "e poi clicca su...",
+            "Search for the",
+        ] {
+            assert!(unfinished(more), "{more}");
+        }
+        for whole in [
+            "",
+            "Scorri su.",
+            "Pagina su",
+            "Fermati!",
+            "Chiudi la scheda.",
+            "Vai su YouTube.",
+            "Scroll up",
+            "Zoom in",
+            "Guarda dove vai.",
+            "打开",
+        ] {
+            assert!(!unfinished(whole), "{whole}");
+        }
     }
 
     #[test]

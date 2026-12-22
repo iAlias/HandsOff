@@ -83,47 +83,50 @@ fn speakable(text: &str) -> String {
     plain.trim().chars().take(LONGEST_TEXT).collect()
 }
 
-/// The Windows voice of the display language, "Elsa" on Italian Windows,
-/// through System.Speech, which every Windows has.
-// ponytail: one PowerShell per reply costs about a second; keep one running if that shows.
+/// The Windows voice of the display language, "Elsa" on Italian Windows.
 #[cfg(windows)]
 pub fn windows_voice() -> Voice {
+    Arc::new(|text: &str| synthesize(text, RATE, None))
+}
+
+/// Read `text` through System.Speech, which every Windows has. `language`, as
+/// in "it", asks for a voice of that language and no other.
+// ponytail: one PowerShell per reply costs about a second; keep one running if that shows.
+#[cfg(windows)]
+pub fn synthesize(text: &str, rate: usize, language: Option<&str>) -> Result<Pcm, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const SAY: &str = "Add-Type -AssemblyName System.Speech; \
         $s = New-Object System.Speech.Synthesis.SpeechSynthesizer; \
-        $v = $s.GetInstalledVoices([Globalization.CultureInfo]::CurrentUICulture) | Where-Object { $_.Enabled } | Select-Object -First 1; \
-        if ($v) { $s.SelectVoice($v.VoiceInfo.Name) }; \
+        $l = $env:HANDSOFF_SAY_LANGUAGE; \
+        $v = if ($l) { $s.GetInstalledVoices() | Where-Object { $_.VoiceInfo.Culture.TwoLetterISOLanguageName -eq $l } } \
+            else { $s.GetInstalledVoices([Globalization.CultureInfo]::CurrentUICulture) }; \
+        $v = $v | Where-Object { $_.Enabled } | Select-Object -First 1; \
+        if ($v) { $s.SelectVoice($v.VoiceInfo.Name) } elseif ($l) { throw 'no voice for this language' }; \
         $m = New-Object IO.MemoryStream; \
-        $f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo(24000, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono); \
+        $f = New-Object System.Speech.AudioFormat.SpeechAudioFormatInfo([int]$env:HANDSOFF_SAY_RATE, [System.Speech.AudioFormat.AudioBitsPerSample]::Sixteen, [System.Speech.AudioFormat.AudioChannel]::Mono); \
         $s.SetOutputToAudioStream($m, $f); \
         $s.Speak($env:HANDSOFF_SAY); \
         $b = $m.ToArray(); \
         $o = [Console]::OpenStandardOutput(); \
         $o.Write($b, 0, $b.Length); \
         $o.Flush()";
-    Arc::new(|text: &str| {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-        let shell =
-            std::path::Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let said = std::process::Command::new(shell)
-            .args(["-NoProfile", "-NonInteractive", "-Command", SAY])
-            .env("HANDSOFF_SAY", text)
-            .stdin(std::process::Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .map_err(|error| error.to_string())?;
-        if !said.status.success() {
-            return Err(String::from_utf8_lossy(&said.stderr).trim().to_string());
-        }
-        Ok(said
-            .stdout
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .map(|b| i16::from_le_bytes(*b))
-            .collect())
-    })
+    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
+    let shell = std::path::Path::new(&root).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let said = std::process::Command::new(shell)
+        .args(["-NoProfile", "-NonInteractive", "-Command", SAY])
+        .env("HANDSOFF_SAY", text)
+        .env("HANDSOFF_SAY_RATE", rate.to_string())
+        .env("HANDSOFF_SAY_LANGUAGE", language.unwrap_or_default())
+        .stdin(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !said.status.success() {
+        return Err(String::from_utf8_lossy(&said.stderr).trim().to_string());
+    }
+    let samples = said.stdout.as_chunks::<2>().0.iter();
+    Ok(samples.map(|b| i16::from_le_bytes(*b)).collect())
 }
 
 #[cfg(test)]
@@ -249,5 +252,6 @@ mod tests {
         // Over half a second of sound that is not silence.
         assert!(pcm.len() > RATE / 2, "{} samples", pcm.len());
         assert!(pcm.iter().any(|&s| s.unsigned_abs() > 1000));
+        assert!(synthesize("ciao", 16_000, Some("xx")).is_err());
     }
 }

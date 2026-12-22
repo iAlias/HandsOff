@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 
 use super::{BrainEvent, Ctx, ModelError};
 use crate::{
-    control::{Action, Envelope, Update},
+    control::{Action, Envelope, ResultMsg, Update},
     desktop::{MouseButton, NormPoint, Rect},
-    models::Target,
+    models::{Target, Verdict},
     overlay::OverlayShape,
 };
 
@@ -19,6 +19,8 @@ pub(super) enum FinishOnSuccess {
     Never,
     OnExecuted,
     OnConfirmed,
+    /// A page or a program was opened. The user sees it: no check says more.
+    OnOpened,
 }
 
 impl FinishOnSuccess {
@@ -27,7 +29,20 @@ impl FinishOnSuccess {
             "annotate" | "circle" | "box" | "arrow" | "label" | "clear" | "key" | "text"
             | "move" => Self::OnExecuted,
             "click" | "drag" | "scroll" => Self::OnConfirmed,
+            "semantic_action" => Self::OnOpened,
             _ => Self::Never,
+        }
+    }
+
+    pub(super) fn met(self, result: &ResultMsg) -> bool {
+        match result {
+            ResultMsg::Executed { .. } => matches!(self, Self::OnExecuted | Self::OnOpened),
+            ResultMsg::Verified(evidence) => match evidence.verdict {
+                Verdict::Confirmed { .. } => matches!(self, Self::OnConfirmed | Self::OnOpened),
+                Verdict::Uncertain { .. } => self == Self::OnOpened,
+                Verdict::Contradicted { .. } => false,
+            },
+            _ => false,
         }
     }
 }
@@ -221,7 +236,15 @@ pub(super) fn chat_update(
             return Err(err);
         }
     };
-    Ok((update(name, args)?, finish))
+    let update = update(name, args)?;
+    let opens = matches!(&update, Update::SemanticAction { intent, .. }
+        if intent == "open_url" || intent == "launch_app");
+    let finish = if finish == FinishOnSuccess::OnOpened && !opens {
+        FinishOnSuccess::Never
+    } else {
+        finish
+    };
+    Ok((update, finish))
 }
 
 // Only declared field names and numbers in numeric fields are safe to show.
