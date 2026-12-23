@@ -58,7 +58,9 @@ pub(super) async fn launch(intent: &str, target: &str) -> Result<(), ControlErro
         let found = tokio::task::spawn_blocking(move || crate::desktop::focus_window(&name)).await;
         return match found {
             Ok(true) => Ok(()),
-            _ => Err(DesktopError::Backend("no open window has that name".into()).into()),
+            _ => Err(
+                DesktopError::Backend("no open window with that name came forward".into()).into(),
+            ),
         };
     }
     let status = command
@@ -244,14 +246,15 @@ mod tests {
             ("Zebra Quagga", "Page - Zebra Quagga"),
         ] {
             let mut front = String::new();
-            for _ in 0..20 {
-                let _ = launch("focus_window", name).await;
-                tokio::time::sleep(Duration::from_millis(500)).await;
-                let seen = desktop.observe(CaptureRequest::default()).await.unwrap();
-                front = seen.active_window.map(|w| w.title).unwrap_or_default();
-                if front == title {
+            // Nothing is there at first: the program that shows them is slow to start.
+            for _ in 0..120 {
+                if launch("focus_window", name).await.is_ok() {
+                    tokio::time::sleep(Duration::from_millis(500)).await;
+                    let seen = desktop.observe(CaptureRequest::default()).await.unwrap();
+                    front = seen.active_window.map(|w| w.title).unwrap_or_default();
                     break;
                 }
+                tokio::time::sleep(Duration::from_millis(500)).await;
             }
             assert_eq!(front, title);
         }
