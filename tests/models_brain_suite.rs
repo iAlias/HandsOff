@@ -77,6 +77,22 @@ struct Request {
     body: Vec<u8>,
 }
 
+const CLOCK: &str = "\n\n[Local time: ";
+
+/// The user's words alone. On Windows the time follows them.
+fn without_clock(value: &mut Value) {
+    match value {
+        Value::String(text) => {
+            if let Some((words, _)) = text.split_once(CLOCK) {
+                *text = words.to_owned();
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(without_clock),
+        Value::Object(fields) => fields.values_mut().for_each(without_clock),
+        _ => {}
+    }
+}
+
 impl Request {
     async fn read(listener: &TcpListener) -> Self {
         let mut stream = BufReader::new(listener.accept().await.unwrap().0);
@@ -106,6 +122,7 @@ impl Request {
             let first = body["messages"].as_array_mut().unwrap().remove(0);
             assert!(first["content"].as_str().unwrap().contains("open_url"));
         }
+        without_clock(&mut body);
         body
     }
 
@@ -1904,6 +1921,42 @@ async fn sessions_and_takeovers_never_replay_unanswered_tools() {
     server.await.unwrap();
 }
 
+/// DeepSeek is blocked on some networks. "Request failed" helps nobody there.
+#[tokio::test]
+async fn a_provider_out_of_reach_is_named_in_a_sentence_one_can_act_on() {
+    let listener = bind().await;
+    let brain = brain::build(&profile(&listener, "openai-compat"), None).unwrap();
+    drop(listener);
+    let input = stream::iter([BrainInput::Text("hello".into())]).boxed();
+    let error = brain.open(context(), input).try_next().await.unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Model transport failed: 127.0.0.1 cannot be reached from this network"
+    );
+}
+
+/// "What time is it?" cannot be read off a screenshot with a full screen window.
+#[cfg(windows)]
+#[tokio::test]
+async fn the_model_is_told_the_time_with_every_request() {
+    let listener = bind().await;
+    let brain = brain::build(&profile(&listener, "openai-compat"), None).unwrap();
+    let server = tokio::spawn(async move {
+        let request = Request::read(&listener).await;
+        let body: Value = serde_json::from_slice(&request.body).unwrap();
+        request.chat(&[json!({"content":"ok"})], "stop").await;
+        body["messages"][1]["content"].as_str().unwrap().to_owned()
+    });
+    let _ = run(&*brain, vec![BrainInput::Text("Che ore sono?".into())]).await;
+    let asked = server.await.unwrap();
+    let (words, clock) = asked.split_once(CLOCK).unwrap();
+    assert_eq!(words, "Che ore sono?");
+    // "Tuesday 2026-12-22 23:05]"
+    let digits: String = clock.chars().filter(char::is_ascii_digit).collect();
+    assert_eq!(digits.len(), 12, "{clock}");
+    assert!(clock.contains("day 20") && clock.ends_with(']'), "{clock}");
+}
+
 #[tokio::test]
 async fn cancelling_a_stalled_response_releases_the_session_for_the_next_generation() {
     let listener = bind().await;
@@ -2067,6 +2120,7 @@ async fn chat_finishes_one_executed_action_and_replays_the_real_result() {
                         | "click"
                         | "drag"
                         | "scroll"
+                        | "semantic_action"
                 );
                 assert_eq!(
                     schema["properties"]["finish_on_success"]["type"] == "boolean",
@@ -2201,6 +2255,7 @@ async fn only_the_requested_success_kind_can_finish_a_single_action() {
     };
     let click = json!({"target":"OK","finish_on_success":true});
     let hint = json!({"finish_on_success":true});
+    let opened = json!({"intent":"open_url","target":"https://example.org","expected_effect":"open","finish_on_success":true});
     for (name, args, result, finish) in [
         ("clear", json!({}), executed(), false),
         (
@@ -2242,6 +2297,29 @@ async fn only_the_requested_success_kind_can_finish_a_single_action() {
             "semantic_action",
             json!({"intent":"focus_window","target":"Draft","expected_effect":"focused","finish_on_success":true}),
             executed(),
+            false,
+        ),
+        // Opened: the user sees it, and no model can tell more than that.
+        (
+            "semantic_action",
+            opened.clone(),
+            verified(Verdict::Uncertain {
+                reason: "unknown".into(),
+            }),
+            true,
+        ),
+        (
+            "semantic_action",
+            opened.clone(),
+            ResultMsg::Failed("no such app".into()),
+            false,
+        ),
+        (
+            "semantic_action",
+            opened,
+            verified(Verdict::Contradicted {
+                reason: "not there".into(),
+            }),
             false,
         ),
         ("click", click.clone(), executed(), false),

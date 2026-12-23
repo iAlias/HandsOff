@@ -1,4 +1,5 @@
 mod openai;
+pub mod parakeet;
 
 use std::sync::Arc;
 
@@ -59,6 +60,10 @@ pub fn build(
         "whisper-server" => Ok(Arc::new(
             openai::Transcriber::new(profile, api_key)?.on_this_computer(),
         )),
+        // Its endpoint is a folder on this computer.
+        "parakeet" => Ok(Arc::new(openai::Transcriber::program(
+            parakeet::Program::in_folder(profile.endpoint_url()?.as_ref()),
+        ))),
         _ => Err(ModelError::Config("Unknown speech adapter".into())),
     }
 }

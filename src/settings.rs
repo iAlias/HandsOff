@@ -37,7 +37,7 @@ pub struct Settings {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Engine {
-    /// Whisper on this computer, free. DeepSeek understands the text.
+    /// Parakeet on this computer, free. DeepSeek understands the text.
     #[default]
     Local,
     /// Gemini Live, which listens and answers aloud. Google bills for it.
@@ -56,12 +56,15 @@ pub fn is_problem(line: &str) -> bool {
         STATUS_EDITING,
         STATUS_REVIEWING,
         STATUS_TERMINATED,
+        TAKEN_OVER,
     ];
     !(status.contains(&line)
         || line.starts_with("Dry run:")
         || line.starts_with("dry run:")
         || line.starts_with("Heard:")
-        || line.starts_with("Type a command,"))
+        || line.starts_with("Type a command,")
+        // The model is told, and corrects itself.
+        || line.contains("Rejected desktop tool call"))
 }
 
 /// Something that must be fixed before a session can start.
@@ -281,6 +284,8 @@ mod tests {
             "Stopped",
             "dry run: launch_app browser",
             "Heard: Apri un browser.",
+            "Stopped: you used the mouse or the keyboard. Still listening.",
+            r#" WARN handsoff::models::brain::tools: Rejected desktop tool call tool="click""#,
         ] {
             assert!(!is_problem(line), "{line}");
         }

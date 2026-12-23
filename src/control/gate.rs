@@ -1,4 +1,6 @@
 //! Destructive proposals are held before any motor or native action runs.
+use url::Url;
+
 use super::*;
 use crate::desktop::accessibility::Role;
 
@@ -55,30 +57,80 @@ fn identical(a: &Update, b: &Update) -> bool {
 }
 
 fn shell(text: &str) -> bool {
-    text.to_ascii_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
-        .any(|word| {
-            matches!(
-                word,
-                "rm" | "rmdir"
-                    | "del"
-                    | "erase"
-                    | "shred"
-                    | "unlink"
-                    | "mkfs"
-                    | "dd"
-                    | "wipefs"
-                    | "truncate"
-                    | "chmod"
-                    | "chown"
-                    | "chgrp"
-                    | "setfacl"
-                    | "remove-item"
-                    | "diskpart"
-                    | "icacls"
-                    | "revoke"
-                    | "grant"
-            )
+    let text = text.to_ascii_lowercase();
+    starts_with_del(&text)
+        || text
+            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
+            .any(|word| {
+                matches!(
+                    word,
+                    "rm" | "rmdir"
+                        | "erase"
+                        | "shred"
+                        | "unlink"
+                        | "mkfs"
+                        | "dd"
+                        | "wipefs"
+                        | "truncate"
+                        | "chmod"
+                        | "chown"
+                        | "chgrp"
+                        | "setfacl"
+                        | "remove-item"
+                        | "diskpart"
+                        | "icacls"
+                        | "revoke"
+                        | "grant"
+                )
+            })
+}
+
+/// "del" is also the most common word of Italian. It deletes files only where
+/// a command can start: first on the line, or after "&&", "|" or "cmd /c".
+fn starts_with_del(text: &str) -> bool {
+    text.split(['\n', '\r', '&', '|', ';', '(', '{', '"'])
+        .any(|command| {
+            let mut before = "/c";
+            command.split_whitespace().any(|word| {
+                let starts = before.starts_with(['/', '-']);
+                before = word;
+                let word = word.trim_start_matches('\'');
+                starts && word.split(|c: char| !c.is_alphanumeric()).next() == Some("del")
+            })
+        })
+}
+
+/// Opening a page does nothing by itself, unless its address is an order: a
+/// step of the path, or an action parameter, that says little more than the
+/// verb. Words to search for and the titles of articles are not orders.
+fn orders(address: &str) -> bool {
+    let brief = |text: &str| {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .count()
+            <= 2
+            && destructive(text)
+    };
+    let Ok(url) = Url::parse(address) else {
+        return destructive(address);
+    };
+    url.path_segments()
+        .is_some_and(|mut steps| steps.any(brief))
+        || url.query_pairs().any(|(key, value)| {
+            destructive(&key)
+                || (matches!(
+                    key.to_ascii_lowercase().as_str(),
+                    "action"
+                        | "act"
+                        | "do"
+                        | "cmd"
+                        | "command"
+                        | "op"
+                        | "operation"
+                        | "mode"
+                        | "task"
+                        | "method"
+                ) && brief(&value))
         })
 }
 
@@ -287,12 +339,18 @@ pub(super) fn classify(update: &Update, review_id: u64, timeout: Duration) -> Ga
             intent,
             target,
             expected_effect,
-        } => {
-            destructive(intent)
-                || shell(target)
-                || destructive(target)
-                || destructive(expected_effect)
-        }
+        } => match intent.to_ascii_lowercase().as_str() {
+            // What a page or a program is for is not what opening it does.
+            "open_url" => orders(target),
+            "launch_app" | "clipboard_paste" => shell(target),
+            "focus_window" => false,
+            _ => {
+                destructive(intent)
+                    || shell(target)
+                    || destructive(target)
+                    || destructive(expected_effect)
+            }
+        },
         _ => false,
     };
     if review {
@@ -359,6 +417,21 @@ pub(super) fn recheck(before: &Observation, after: &Observation) -> Gate {
     }
 }
 
+/// A spoken answer takes seconds, and no page with a video or a blinking caret
+/// waits that long without changing. The window must be the same one. The
+/// caller checks what is under the pointer.
+pub(super) fn recheck_spoken(before: &Observation, after: &Observation) -> Gate {
+    let window = |o: &Observation| o.active_window.as_ref().map(|w| w.id.clone());
+    if before.bounds != after.bounds
+        || before.monitors != after.monitors
+        || window(before) != window(after)
+    {
+        Gate::Block(crate::ui_copy::ERR_DRIFT_CANCELLED.into())
+    } else {
+        Gate::Allow
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,6 +483,76 @@ mod tests {
         }
         for label in ["Salva", "Annulla", "Apri", "Impostazioni", "Pagina 2"] {
             assert!(!destructive(label), "{label}");
+        }
+    }
+
+    fn asks(update: &Update) -> bool {
+        matches!(classify(update, 0, Duration::ZERO), Gate::Review { .. })
+    }
+
+    fn open(url: &str, effect: &str) -> Update {
+        Update::SemanticAction {
+            intent: "open_url".into(),
+            target: url.into(),
+            expected_effect: effect.into(),
+        }
+    }
+
+    #[test]
+    fn words_to_search_for_and_the_titles_of_pages_are_not_commands() {
+        for url in [
+            "https://www.google.com/search?q=previsioni+del+tempo+Roma",
+            "https://www.google.com/search?q=dove%20comprare%20un%20telefono",
+            "https://www.google.com/search?q=grant",
+            "https://www.youtube.com/results?search_query=come+eliminare+le+macchie",
+            "https://www.aranzulla.it/come-cancellare-un-account-google-1234.html",
+        ] {
+            assert!(!asks(&open(url, "Si apre la pagina")), "{url}");
+        }
+        // Opening does not do what the page is for.
+        let shop = "https://www.trenitalia.com";
+        assert!(!asks(&open(
+            shop,
+            "Si apre il sito per acquistare i biglietti"
+        )));
+    }
+
+    #[test]
+    fn an_address_that_does_something_is_still_held() {
+        for url in [
+            "https://example.com/delete",
+            "https://example.com/account/delete-all/7",
+            "https://example.com/index.php?id=4&action=delete",
+            "https://example.com/pay",
+        ] {
+            assert!(asks(&open(url, "Open URL")), "{url}");
+        }
+    }
+
+    #[test]
+    fn the_italian_del_is_a_word_and_the_command_del_is_not() {
+        let text = |text: &str| Update::Ready(Action::Text(text.into()));
+        for words in [
+            "La ricetta del tiramisù",
+            "Ci vediamo alle 9 del mattino, il giorno del compleanno",
+            "Vorrei un po' del tuo tempo",
+        ] {
+            assert!(!asks(&text(words)), "{words}");
+        }
+        for command in [
+            "del tesi.docx",
+            "cd C:\\Users && del *.txt",
+            "cmd /c del tesi.docx",
+            "echo ok\ndel tesi.docx",
+            "echo ok\rdel tesi.docx",
+            "dir;del tesi.docx",
+            "del/q tesi.docx",
+            "cmd /c \"del tesi.docx\"",
+            "powershell -c 'del tesi.docx'",
+            "if ($old) {del tesi.docx}",
+            "sudo rm -rf dir",
+        ] {
+            assert!(asks(&text(command)), "{command}");
         }
     }
 

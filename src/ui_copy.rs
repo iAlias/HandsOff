@@ -15,6 +15,9 @@ pub const FMT_AUTO_CANCEL: &str = "Auto-cancels in {}s";
 pub const ERR_MISSING_ENV: &str = "Missing environment variable {} for profile '{}'. Set it in your shell or ~/.config/handsoff/env.";
 pub const ERR_DRIFT_CANCELLED: &str =
     "Screen changed before confirmation. Action cancelled for safety.";
+pub const TAKEN_OVER: &str = "Stopped: you used the mouse or the keyboard. Still listening.";
+/// After the name of the provider's computer.
+pub const UNREACHABLE: &str = " cannot be reached from this network";
 pub const ERR_MCP_BLOCKED: &str = "Action rejected: session is currently {}.";
 pub const PHASE_THINKING: &str = "Thinking...";
 pub const PHASE_LOCATING: &str = "Locating...";

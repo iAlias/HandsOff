@@ -98,7 +98,12 @@ pub(super) fn parse(text: &str) -> Option<Update> {
     Some(Update::Ready(action))
 }
 
-pub(super) fn parse_browser(text: &str, active_window: Option<&WindowInfo>) -> Option<Update> {
+/// `fills_screen` is unknown where windows do not tell their position.
+pub(super) fn parse_browser(
+    text: &str,
+    active_window: Option<&WindowInfo>,
+    fills_screen: Option<bool>,
+) -> Option<Update> {
     if text.trim().chars().count() > 80 || !is_browser(active_window) {
         return None;
     }
@@ -129,7 +134,27 @@ pub(super) fn parse_browser(text: &str, active_window: Option<&WindowInfo>) -> O
             }
         }
         "find" | "查找" | "页内查找" => &[modifier, "f"],
-        "full screen" | "exit full screen" => {
+        "new tab" => &[modifier, "t"],
+        "close tab" => &[modifier, "w"],
+        "reopen tab" => &[modifier, "Shift", "t"],
+        "top of the page" => {
+            if mac {
+                &["Cmd", "Up"]
+            } else {
+                &["Home"]
+            }
+        }
+        "bottom of the page" => {
+            if mac {
+                &["Cmd", "Down"]
+            } else {
+                &["End"]
+            }
+        }
+        // One key does both, so it is only for a window that is not yet as asked.
+        phrase @ ("full screen" | "exit full screen")
+            if fills_screen != Some(phrase == "full screen") =>
+        {
             if mac {
                 &["Ctrl", "Cmd", "f"]
             } else {
@@ -172,35 +197,170 @@ fn open_url(target: &str) -> Option<Update> {
     })
 }
 
-/// Italian wording for the same commands.
-fn english(phrase: &str) -> &str {
-    match phrase {
-        "pulisci lo schermo" | "cancella le annotazioni" => "clear screen",
-        "pagina su" => "page up",
-        "pagina giù" | "pagina giu" => "page down",
-        "scorri su" | "scorri in alto" => "scroll up",
-        "scorri giù" | "scorri giu" | "scorri in basso" => "scroll down",
-        "scheda successiva" => "next tab",
-        "scheda precedente" => "previous tab",
-        "seleziona tutto" => "select all",
-        "ricarica" | "ricarica la pagina" | "aggiorna la pagina" => "reload",
-        "indietro" | "torna indietro" => "back",
-        "avanti" | "vai avanti" => "forward",
-        "cerca nella pagina" => "find",
-        "fullscreen"
-        | "go full screen"
-        | "schermo intero"
-        | "a schermo intero"
-        | "metti a schermo intero"
-        | "mettilo a schermo intero"
-        | "metti schermo intero"
-        | "a tutto schermo"
-        | "metti a tutto schermo" => "full screen",
-        "esci da schermo intero" | "esci dallo schermo intero" | "togli lo schermo intero" => {
-            "exit full screen"
-        }
-        other => other,
+/// The words of a short reply, without what recognition adds or loses.
+fn reply(text: &str) -> Vec<String> {
+    text.to_lowercase()
+        .replace('ì', "i")
+        .replace("a nulla", "annulla")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn all(words: &[String], known: &[&str]) -> bool {
+    !words.is_empty() && words.iter().all(|word| known.contains(&word.as_str()))
+}
+
+/// Told to stop. "Stop" and "annulla" can also be meant for a video or for the
+/// last change to a document, unless there is something of ours to stop.
+pub(super) fn stops(text: &str, busy: bool) -> bool {
+    let words = reply(text);
+    let phrase = words.join(" ");
+    matches!(
+        phrase.as_str(),
+        "fermati"
+            | "basta"
+            | "basta così"
+            | "ok basta"
+            | "lascia stare"
+            | "lascia perdere"
+            | "smettila"
+            | "never mind"
+            | "stop it"
+    ) || (busy
+        && all(
+            &words,
+            &[
+                "stop", "ferma", "fermo", "fermati", "annulla", "tutto", "cancel",
+            ],
+        ))
+}
+
+/// The answer to a question of ours, or `None` when it is something else.
+pub(super) fn agrees(text: &str) -> Option<bool> {
+    let words = reply(text);
+    if all(
+        &words,
+        &[
+            "no", "non", "farlo", "grazie", "aspetta", "bo", "boh", "nope", "don", "t",
+        ],
+    ) && words != ["grazie"]
+    {
+        return Some(false);
     }
+    // "C" is how a lone "sì" comes back at times.
+    let yes = [
+        "si", "c", "ok", "okay", "certo", "confermo", "conferma", "procedi", "fallo", "va", "bene",
+        "vai", "esatto", "yes", "yeah", "confirm", "go", "ahead", "do", "it",
+    ];
+    let polite = ["pure", "grazie", "per", "favore", "please"];
+    (all(&words, &[&yes[..], &polite[..]].concat()) && !all(&words, &polite)).then_some(true)
+}
+
+/// Italian wording for the same commands.
+const ITALIAN: &[(&str, &str)] = &[
+    ("pulisci lo schermo", "clear screen"),
+    ("cancella le annotazioni", "clear screen"),
+    ("pagina su", "page up"),
+    ("pagina giù", "page down"),
+    ("scorri su", "scroll up"),
+    ("scorri in alto", "scroll up"),
+    ("scorri verso l'alto", "scroll up"),
+    ("scorri giù", "scroll down"),
+    ("scorri in basso", "scroll down"),
+    ("scorri verso il basso", "scroll down"),
+    ("vai giù", "scroll down"),
+    ("scendi", "scroll down"),
+    ("scheda successiva", "next tab"),
+    ("scheda precedente", "previous tab"),
+    ("nuova scheda", "new tab"),
+    ("apri nuova scheda", "new tab"),
+    ("apri una nuova scheda", "new tab"),
+    ("apri un'altra scheda", "new tab"),
+    ("chiudi scheda", "close tab"),
+    ("chiudi la scheda", "close tab"),
+    ("chiudi questa scheda", "close tab"),
+    ("riapri la scheda", "reopen tab"),
+    ("riapri l'ultima scheda", "reopen tab"),
+    ("riapri la scheda chiusa", "reopen tab"),
+    ("seleziona tutto", "select all"),
+    ("ricarica", "reload"),
+    ("ricarica la pagina", "reload"),
+    ("aggiorna la pagina", "reload"),
+    ("indietro", "back"),
+    ("torna indietro", "back"),
+    ("vai indietro", "back"),
+    ("pagina precedente", "back"),
+    ("avanti", "forward"),
+    ("vai avanti", "forward"),
+    ("cerca nella pagina", "find"),
+    ("vai in cima", "top of the page"),
+    ("torna in cima", "top of the page"),
+    ("vai in cima alla pagina", "top of the page"),
+    ("vai all'inizio della pagina", "top of the page"),
+    ("vai in fondo", "bottom of the page"),
+    ("vai in fondo alla pagina", "bottom of the page"),
+    ("vai alla fine della pagina", "bottom of the page"),
+    ("fullscreen", "full screen"),
+    ("go full screen", "full screen"),
+    ("schermo intero", "full screen"),
+    ("a schermo intero", "full screen"),
+    ("vai a schermo intero", "full screen"),
+    ("metti a schermo intero", "full screen"),
+    ("mettilo a schermo intero", "full screen"),
+    ("metti schermo intero", "full screen"),
+    ("metti lo schermo intero", "full screen"),
+    ("a tutto schermo", "full screen"),
+    ("metti a tutto schermo", "full screen"),
+    ("esci da schermo intero", "exit full screen"),
+    ("esci dallo schermo intero", "exit full screen"),
+    ("togli lo schermo intero", "exit full screen"),
+];
+
+/// How a phrase sounds, without what recognition gets wrong most: where words
+/// begin, accents, double letters, "k" for "ch".
+fn sound(phrase: &str) -> String {
+    let mut sound = String::new();
+    for c in phrase.chars().filter(|c| c.is_alphanumeric()) {
+        let c = match c {
+            'à' => 'a',
+            'è' | 'é' => 'e',
+            'ì' => 'i',
+            'ò' => 'o',
+            'ù' => 'u',
+            'k' | 'q' => 'c',
+            c => c,
+        };
+        if c != 'h' && !sound.ends_with(c) {
+            sound.push(c);
+        }
+    }
+    sound
+}
+
+/// Equal but for one letter: another, missing, or one too many.
+fn almost(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    let head = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    let (a, b) = (&a[head..], &b[head..]);
+    let tail = a.iter().rev().zip(b.iter().rev());
+    let tail = tail.take_while(|(a, b)| a == b).count();
+    a.len() - tail <= 1 && b.len() - tail <= 1
+}
+
+/// The English command for `phrase`, or `phrase` itself. A long phrase may have
+/// one letter wrong: none of those above is that close to another.
+fn english(phrase: &str) -> &str {
+    let heard = sound(phrase);
+    let exact = heard.len() < 9 || heard.contains(|c: char| c.is_ascii_digit());
+    ITALIAN
+        .iter()
+        .find(|(italian, _)| {
+            let known = sound(italian);
+            known == heard || (!exact && known.len() >= 10 && almost(&known, &heard))
+        })
+        .map_or(phrase, |(_, command)| command)
 }
 
 fn scroll_delta(phrase: &str) -> Option<i32> {
@@ -293,6 +453,19 @@ fn is_browser(window: Option<&WindowInfo>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_browser(text: &str, window: Option<&WindowInfo>) -> Option<Update> {
+        super::parse_browser(text, window, None)
+    }
+
+    fn browser() -> WindowInfo {
+        WindowInfo {
+            id: String::new(),
+            title: "Inbox".into(),
+            app: Some("Firefox".into()),
+            bounds: None,
+        }
+    }
 
     #[test]
     fn exact_clear_and_scroll_phrases_follow_the_desktop_scroll_sign() {
@@ -458,6 +631,11 @@ mod tests {
             ("cerca nella pagina", "find"),
             ("Metti a schermo intero.", "full screen"),
             ("esci dallo schermo intero", "exit full screen"),
+            ("Apri una nuova scheda.", "new tab"),
+            ("chiudi la scheda", "close tab"),
+            ("Riapri la scheda", "reopen tab"),
+            ("Vai in fondo alla pagina", "bottom of the page"),
+            ("torna in cima", "top of the page"),
         ] {
             assert!(
                 parse_browser(english, Some(&firefox)).is_some(),
@@ -475,6 +653,101 @@ mod tests {
             parse_browser("seleziona tutto e cancella", Some(&firefox)),
             None
         );
+    }
+
+    #[test]
+    fn a_phrase_heard_a_little_wrong_is_still_that_phrase() {
+        for (heard, meant) in [
+            ("Scorin basso.", "scorri in basso"),
+            ("Scorri in baso", "scorri in basso"),
+            ("Scoli in alto.", "scorri in alto"),
+        ] {
+            assert!(parse(meant).is_some());
+            assert_eq!(parse(heard), parse(meant), "{heard}");
+        }
+        let window = browser();
+        for (heard, meant) in [
+            ("Kiudi la skeda.", "chiudi la scheda"),
+            ("Metti a schermo intiero", "metti a schermo intero"),
+            ("torn'indietro", "torna indietro"),
+        ] {
+            assert!(parse_browser(meant, Some(&window)).is_some());
+            assert_eq!(
+                parse_browser(heard, Some(&window)),
+                parse_browser(meant, Some(&window)),
+                "{heard}"
+            );
+        }
+        let key = |text: &str| parse_browser(text, Some(&window));
+        assert_ne!(key("scheda precedente"), key("scheda successiva"));
+        assert_ne!(key("chiudi la scheda"), key("riapri la scheda"));
+        for text in [
+            "chiudi la schermata",
+            "scorri",
+            "apri la scheda tecnica",
+            "scorri in basso 5",
+            "",
+        ] {
+            assert_eq!(parse(text), None, "{text}");
+            assert_eq!(key(text), None, "{text}");
+        }
+        for (phrase, command) in ITALIAN {
+            assert_eq!(english(phrase), *command, "{phrase}");
+        }
+    }
+
+    #[test]
+    fn full_screen_is_a_switch_only_where_the_window_is_not_as_asked() {
+        let window = browser();
+        let f11 = Some(Update::Ready(Action::Key {
+            chord: if cfg!(target_os = "macos") {
+                vec!["Ctrl".into(), "Cmd".into(), "f".into()]
+            } else {
+                vec!["F11".into()]
+            },
+        }));
+        let press = |text: &str, fills| super::parse_browser(text, Some(&window), Some(fills));
+        assert_eq!(press("metti a schermo intero", false), f11);
+        assert_eq!(press("Esci da los kermo intero.", true), f11);
+        // It is already so: pressing the key would undo it.
+        assert_eq!(press("metti a schermo intero", true), None);
+        assert_eq!(press("esci dallo schermo intero", false), None);
+    }
+
+    #[test]
+    fn short_spoken_replies_are_understood_and_nothing_else_is() {
+        for yes in [
+            "Sì.",
+            "si",
+            "C.",
+            "Sì, confermo.",
+            "Ok, procedi pure",
+            "Va bene.",
+            "yes please",
+        ] {
+            assert_eq!(agrees(yes), Some(true), "{yes}");
+        }
+        for no in ["No.", "No, grazie.", "Boh.", "Non farlo!"] {
+            assert_eq!(agrees(no), Some(false), "{no}");
+        }
+        for other in [
+            "",
+            "Grazie.",
+            "No, apri YouTube",
+            "Sì ma prima salva",
+            "Apri Chrome",
+        ] {
+            assert_eq!(agrees(other), None, "{other}");
+        }
+        for text in ["Fermati!", "Basta.", "Lascia stare", "ok basta"] {
+            assert!(stops(text, false) && stops(text, true), "{text}");
+        }
+        for text in ["Stop.", "Annulla", "A nulla.", "Ferma tutto!"] {
+            assert!(!stops(text, false) && stops(text, true), "{text}");
+        }
+        for text in ["", "Ferma il video", "Basta che apri Chrome"] {
+            assert!(!stops(text, true), "{text}");
+        }
     }
 
     #[test]

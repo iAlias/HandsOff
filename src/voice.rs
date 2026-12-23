@@ -1,5 +1,6 @@
-//! The free voice engine: whisper.cpp's server, fetched once, checked against
-//! a pinned sha256 and run on this computer for as long as a session lasts.
+//! The free voice engine: Parakeet, run by whisper.cpp's command line program.
+//! Fetched once, checked against a pinned sha256, and prepared here; the
+//! session then runs it by itself (`models::speech::parakeet`).
 //!
 //! Nothing here is trusted by name or by address. A file that does not match
 //! its hash is deleted and never run. Windows only, like the window that
@@ -7,26 +8,20 @@
 //! and point `HANDSOFF_STT_ENDPOINT` at it.
 use std::{
     fs,
-    io::{self, Write},
-    net::TcpListener,
-    os::windows::{io::AsRawHandle, process::CommandExt},
+    io::Write,
+    os::windows::process::CommandExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use futures::StreamExt;
-use handsoff::settings;
-use ring::digest;
-use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE},
-    System::JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
-        SetInformationJobObject,
-    },
+use handsoff::models::{
+    brain::spoken,
+    speech::parakeet::{self, LEAD_IN, LEAD_IN_WORDS, PROGRAM},
 };
+use ring::digest;
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -46,28 +41,17 @@ pub const ENGINE: Asset<'static> = Asset {
     sha256: "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b",
 };
 
-/// Whisper "small", multilingual, 5-bit: good Italian at a third of the size.
+/// NVIDIA's Parakeet TDT 0.6b v3, 4-bit: 25 European languages, and on this
+/// computer both quicker and more exact in Italian than Whisper "small".
 /// Pinned to a revision of the repository, not to `main`, which can move.
 pub const MODEL: Asset<'static> = Asset {
-    url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small-q5_1.bin",
-    bytes: 190_085_487,
-    sha256: "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb",
+    url: "https://huggingface.co/ggml-org/parakeet-GGUF/resolve/35156454d1a39de06863303dd209fd2bed6ee079/ggml-parakeet-tdt-0.6b-v3-q4_k.bin",
+    bytes: 415_611_879,
+    sha256: "8b205b8b39c6535e153de6fb11c51db46125d45c4f16ba496fe41a0fe71b885e",
 };
 
-/// Silero's voice detector, under a megabyte: a knock or a fan is dropped
-/// before whisper can hear words in it.
-pub const DETECTOR: Asset<'static> = Asset {
-    url: "https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v5.1.2.bin",
-    bytes: 885_098,
-    sha256: "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf",
-};
-
-const DETECTOR_FILE: &str = "ggml-silero-v5.1.2.bin";
-/// Spelling to imitate. Whisper then writes sites as addresses and expects commands.
-const ITALIAN_EXAMPLES: &str = "Vai su ilfattoquotidiano.it. Apri repubblica.it. \
-    Vai su youtube.com. Metti a schermo intero. Chiudi la scheda. Apri Google Chrome.";
-const MODEL_FILE: &str = "ggml-small-q5_1.bin";
-const SERVER_IN_ARCHIVE: &str = "Release/whisper-server.exe";
+/// What earlier versions fetched into the same folder, and nothing reads now.
+const RETIRED: [&str; 2] = ["ggml-small-q5_1.bin", "ggml-silero-v5.1.2.bin"];
 
 /// What a download is, for the progress line.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,56 +60,38 @@ pub enum Step {
     Model,
 }
 
-pub struct Engine {
-    pub server: PathBuf,
-    pub model: PathBuf,
-    pub detector: PathBuf,
-}
-
-/// `~/.config/handsoff/voice`: the server and the model live beside the keys.
+/// `~/.config/handsoff/voice`: the engine lives beside the keys.
 pub fn dir_in(config: &Path) -> PathBuf {
     config.join("voice")
 }
 
-fn server_path(dir: &Path) -> PathBuf {
-    dir.join("engine").join(SERVER_IN_ARCHIVE)
-}
-
-fn model_path(dir: &Path) -> PathBuf {
-    dir.join(MODEL_FILE)
-}
-
-/// Every file is there. Only a verified download is ever renamed into place.
-pub fn installed(dir: &Path) -> Option<Engine> {
-    let engine = Engine {
-        server: server_path(dir),
-        model: model_path(dir),
-        detector: dir.join(DETECTOR_FILE),
-    };
-    [&engine.server, &engine.model, &engine.detector]
-        .iter()
-        .all(|file| file.is_file())
-        .then_some(engine)
-}
-
-/// Everything needed, fetched if it is missing. `progress` hears the percent
-/// of each download; setting `cancel` abandons it and leaves no partial file.
-pub fn ensure(
+/// Have the free voice ready in `dir`, fetching what is missing. `progress`
+/// hears the percent of each download; setting `cancel` abandons it and leaves
+/// no partial file.
+pub fn prepare(
     dir: &Path,
+    language: &str,
     progress: &dyn Fn(Step, u8),
     cancel: &AtomicBool,
-) -> Result<Engine, String> {
-    ensure_with(dir, [&ENGINE, &MODEL, &DETECTOR], progress, cancel)
+) -> Result<(), String> {
+    ensure(dir, [&ENGINE, &MODEL], progress, cancel)?;
+    lead_in(dir, language);
+    check(dir)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("cancelled".into());
+    }
+    Ok(())
 }
 
-fn ensure_with(
+/// Only a verified download is ever renamed into place.
+fn ensure(
     dir: &Path,
-    [engine, model, detector]: [&Asset; 3],
+    [engine, model]: [&Asset; 2],
     progress: &dyn Fn(Step, u8),
     cancel: &AtomicBool,
-) -> Result<Engine, String> {
+) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    if !server_path(dir).is_file() {
+    if !dir.join(PROGRAM).is_file() {
         let zip = dir.join("engine.zip");
         fetch(engine, &zip, Step::Engine, progress, cancel)?;
         let (part, done) = (dir.join("engine.part"), dir.join("engine"));
@@ -134,11 +100,13 @@ fn ensure_with(
         let unpacked = fs::create_dir_all(&part)
             .map_err(|e| e.to_string())
             .and_then(|()| extract(&zip, &part))
+            .and_then(|()| fs::rename(&part, &done).map_err(|e| e.to_string()))
             .and_then(|()| {
-                if part.join(SERVER_IN_ARCHIVE).is_file() {
+                if dir.join(PROGRAM).is_file() {
                     Ok(())
                 } else {
-                    Err("the archive has no whisper-server.exe".into())
+                    let _ = fs::remove_dir_all(&done);
+                    Err("the archive has no parakeet-cli.exe".into())
                 }
             });
         let _ = fs::remove_file(&zip);
@@ -146,17 +114,70 @@ fn ensure_with(
             let _ = fs::remove_dir_all(&part);
             return Err(error);
         }
-        fs::rename(&part, &done).map_err(|e| e.to_string())?;
     }
-    if !model_path(dir).is_file() {
-        fetch(model, &model_path(dir), Step::Model, progress, cancel)?;
-    }
-    let to = dir.join(DETECTOR_FILE);
+    let to = dir.join(parakeet::MODEL);
     if !to.is_file() {
-        // Over in a second: not worth a progress line.
-        fetch(detector, &to, Step::Model, &|_, _| {}, cancel)?;
+        fetch(model, &to, Step::Model, progress, cancel)?;
     }
-    installed(dir).ok_or_else(|| "the voice engine is incomplete".into())
+    for file in RETIRED {
+        let _ = fs::remove_file(dir.join(file));
+    }
+    Ok(())
+}
+
+/// A few words for the engine to hear first, in the languages of the window.
+fn lead_in_words(language: &str) -> Option<&'static str> {
+    match language {
+        "it" => Some("Dimmi pure."),
+        "en" => Some("Go ahead."),
+        _ => None,
+    }
+}
+
+/// The computer's own voice says them, once. Without that voice the engine
+/// still works, a little worse on single words.
+fn lead_in(dir: &Path, language: &str) {
+    let (sound, text) = (dir.join(LEAD_IN), dir.join(LEAD_IN_WORDS));
+    let words = lead_in_words(language);
+    let said = fs::read_to_string(&text).ok();
+    if words.is_some() && said.as_deref() == words && sound.is_file() {
+        return;
+    }
+    let _ = fs::remove_file(&text);
+    let Some(words) = words else { return };
+    if let Ok(pcm) = spoken::synthesize(words, 16_000, Some(language)) {
+        let _ = fs::write(&sound, parakeet::wav(&close_cut(&pcm)))
+            .and_then(|()| fs::write(&text, words));
+    }
+}
+
+/// As loud as someone speaking to a laptop, without the silence around it.
+fn close_cut(pcm: &[i16]) -> Vec<i16> {
+    const AFTER: usize = 1_600;
+    let softer: Vec<i16> = pcm.iter().map(|&s| (f32::from(s) * 0.6) as i16).collect();
+    let loud = |s: &i16| s.unsigned_abs() > 300;
+    let (Some(first), Some(last)) = (softer.iter().position(loud), softer.iter().rposition(loud))
+    else {
+        return Vec::new();
+    };
+    softer[first..softer.len().min(last + AFTER)].to_vec()
+}
+
+/// Run it once: it says now, and not at the first sentence, that it cannot run
+/// here, and the next start finds the model in memory.
+fn check(dir: &Path) -> Result<(), String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let heard = runtime
+        .block_on(parakeet::Program::in_folder(dir).read_once(&[0; 3_200]))
+        .map_err(|e| e.to_string())?;
+    if !heard.is_empty() {
+        // It hears other words in the lead-in: they would be taken for a command.
+        let _ = fs::remove_file(dir.join(LEAD_IN_WORDS));
+    }
+    Ok(())
 }
 
 /// Download to `to`, through a `.part` file that is checked before it is renamed.
@@ -258,136 +279,6 @@ fn extract(zip: &Path, into: &Path) -> Result<(), String> {
     }
 }
 
-/// A port nobody listens on right now, to hand to the server.
-pub fn free_port() -> io::Result<u16> {
-    Ok(TcpListener::bind("127.0.0.1:0")?.local_addr()?.port())
-}
-
-/// The server's arguments: this computer only, and the path the program asks.
-fn server_args(engine: &Engine, language: &str, port: u16, threads: usize) -> Vec<String> {
-    let mut args = vec![
-        "-m".into(),
-        engine.model.display().to_string(),
-        "-l".into(),
-        language.into(),
-        "--host".into(),
-        "127.0.0.1".into(),
-        "--port".into(),
-        port.to_string(),
-        "--inference-path".into(),
-        "/v1/audio/transcriptions".into(),
-        "-t".into(),
-        threads.to_string(),
-        // Noise is not transcribed as "[BLANK_AUDIO]" or "(musica)".
-        "--suppress-nst".into(),
-        "--vad".into(),
-        "--vad-model".into(),
-        engine.detector.display().to_string(),
-        // Retrying a doubtful clip multiplies the wait and rarely helps.
-        "--no-fallback".into(),
-    ];
-    if language == "it" {
-        args.extend(["--prompt".into(), ITALIAN_EXAMPLES.into()]);
-    }
-    args
-}
-
-/// The address to give the program: it appends `/audio/transcriptions`.
-pub fn endpoint(port: u16) -> String {
-    format!("http://127.0.0.1:{port}/v1")
-}
-
-pub fn serve(engine: &Engine, language: &str, port: u16) -> io::Result<Child> {
-    let threads = std::thread::available_parallelism().map_or(4, |n| (n.get() / 2).clamp(2, 8));
-    let mut command = Command::new(&engine.server);
-    command
-        .args(server_args(engine, language, port, threads))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW);
-    if let Some(folder) = engine.server.parent() {
-        command.current_dir(folder);
-    }
-    command.spawn()
-}
-
-/// The server listens once the model is loaded, which takes a few seconds.
-pub fn wait_ready(
-    server: &mut Child,
-    port: u16,
-    within: Duration,
-    cancel: &AtomicBool,
-) -> Result<(), String> {
-    let until = Instant::now() + within;
-    while Instant::now() < until {
-        if cancel.load(Ordering::Relaxed) {
-            return Err("cancelled".into());
-        }
-        if let Ok(Some(status)) = server.try_wait() {
-            return Err(format!("the voice engine stopped ({status})"));
-        }
-        if settings::reachable("127.0.0.1", port, Duration::from_millis(250)) {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(150));
-    }
-    Err("the voice engine did not start in time".into())
-}
-
-/// A Windows job that kills whatever is in it when its handle closes. The
-/// server joins it, so a window that crashes does not leave one running.
-pub struct Job(HANDLE);
-
-// SAFETY: a job handle is a kernel object usable from any thread.
-unsafe impl Send for Job {}
-// SAFETY: as above; the handle is only read, and closed once on drop.
-unsafe impl Sync for Job {}
-
-impl Job {
-    pub fn new() -> io::Result<Self> {
-        // SAFETY: no attributes and no name: a plain unnamed job.
-        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
-        if job.is_null() {
-            return Err(io::Error::last_os_error());
-        }
-        // SAFETY: all-zero is the documented starting value of this plain struct.
-        let mut limits: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        // SAFETY: `limits` is a live struct of exactly the size passed with its class.
-        let set = unsafe {
-            SetInformationJobObject(
-                job,
-                JobObjectExtendedLimitInformation,
-                std::ptr::from_ref(&limits).cast(),
-                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-            )
-        };
-        if set == 0 {
-            let error = io::Error::last_os_error();
-            // SAFETY: the handle was just created and is not used again.
-            unsafe { CloseHandle(job) };
-            return Err(error);
-        }
-        Ok(Self(job))
-    }
-
-    pub fn adopt(&self, child: &Child) -> io::Result<()> {
-        // SAFETY: both handles are live: the job is ours and `child` owns its process handle.
-        if unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) } == 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
-}
-
-impl Drop for Job {
-    fn drop(&mut self) {
-        // SAFETY: the handle is ours, and this is the only place that closes it.
-        unsafe { CloseHandle(self.0) };
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::{
@@ -444,11 +335,15 @@ mod tests {
         port
     }
 
-    /// A zip like the real one: a `Release` folder with the server in it.
+    /// A zip like the real one: a `Release` folder with the program in it.
     fn fake_engine_zip(into: &Path) -> Vec<u8> {
         let tree = into.join("tree");
         fs::create_dir_all(tree.join("Release")).unwrap();
-        fs::write(tree.join(SERVER_IN_ARCHIVE), b"not really a server").unwrap();
+        fs::write(
+            tree.join("Release/parakeet-cli.exe"),
+            b"not really a program",
+        )
+        .unwrap();
         let zip = into.join("fake.zip");
         let root = std::env::var_os("SystemRoot").unwrap();
         let status = Command::new(Path::new(&root).join(r"System32\tar.exe"))
@@ -473,7 +368,7 @@ mod tests {
 
     #[test]
     fn the_pinned_assets_are_well_formed() {
-        for asset in [&ENGINE, &MODEL, &DETECTOR] {
+        for asset in [&ENGINE, &MODEL] {
             assert_eq!(asset.sha256.len(), 64);
             assert!(asset.sha256.bytes().all(|b| b.is_ascii_hexdigit()));
             assert!(asset.url.starts_with("https://"));
@@ -505,18 +400,15 @@ mod tests {
             sha256: &sha256(&model),
         };
         let target = dir.join("voice");
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join(RETIRED[0]), b"the model before this one").unwrap();
         let seen = std::sync::Mutex::new(Vec::new());
         let progress = |step, percent| seen.lock().unwrap().push((step, percent));
         let cancel = AtomicBool::new(false);
-        let found = ensure_with(
-            &target,
-            [&engine_asset, &model_asset, &model_asset],
-            &progress,
-            &cancel,
-        )
-        .unwrap();
-        assert!(found.server.is_file() && found.model.is_file());
-        assert_eq!(fs::read(&found.model).unwrap(), model);
+        ensure(&target, [&engine_asset, &model_asset], &progress, &cancel).unwrap();
+        assert!(target.join(PROGRAM).is_file());
+        assert_eq!(fs::read(target.join(parakeet::MODEL)).unwrap(), model);
+        assert!(!target.join(RETIRED[0]).exists());
         let seen = seen.into_inner().unwrap();
         assert!(seen.contains(&(Step::Engine, 100)) && seen.contains(&(Step::Model, 100)));
         assert!(
@@ -530,7 +422,7 @@ mod tests {
             bytes: 1,
             sha256: "00",
         };
-        ensure_with(&target, [&nothing; 3], &|_, _| {}, &cancel).unwrap();
+        ensure(&target, [&nothing; 2], &|_, _| {}, &cancel).unwrap();
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -584,41 +476,23 @@ mod tests {
     }
 
     #[test]
-    fn the_server_listens_on_this_computer_only_at_the_path_the_program_asks() {
-        let engine = Engine {
-            server: PathBuf::from(r"C:\v\server.exe"),
-            model: PathBuf::from(r"C:\v\model.bin"),
-            detector: PathBuf::from(r"C:\v\vad.bin"),
-        };
-        let args = server_args(&engine, "it", 4321, 4);
-        let after = |flag: &str| &args[args.iter().position(|a| a == flag).unwrap() + 1];
-        assert_eq!(after("--host"), "127.0.0.1");
-        assert_eq!(after("--port"), "4321");
-        assert_eq!(after("-l"), "it");
-        assert_eq!(after("--vad-model"), r"C:\v\vad.bin");
-        assert!(after("--prompt").contains("ilfattoquotidiano.it"));
-        assert!(!server_args(&engine, "en", 1, 4).contains(&"--prompt".to_owned()));
-        assert_eq!(after("--inference-path"), "/v1/audio/transcriptions");
-        assert_eq!(endpoint(4321), "http://127.0.0.1:4321/v1");
+    fn a_lead_in_is_cut_close_to_its_words() {
+        let voice = [vec![0; 5_000], vec![10_000; 800], vec![0; 5_000]].concat();
+        let cut = close_cut(&voice);
+        assert_eq!(cut[0], 6_000);
+        assert_eq!(cut.len(), 799 + 1_600);
+        assert!(close_cut(&[0; 100]).is_empty());
     }
 
+    /// Everything the button does. What is missing in the folder is downloaded.
     #[test]
-    fn a_job_kills_what_it_holds_when_it_closes() {
-        let job = Job::new().unwrap();
-        let root = std::env::var_os("SystemRoot").unwrap();
-        let mut sleeper = Command::new(Path::new(&root).join(r"System32\ping.exe"))
-            .args(["-n", "60", "127.0.0.1"])
-            .stdout(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .unwrap();
-        job.adopt(&sleeper).unwrap();
-        assert!(sleeper.try_wait().unwrap().is_none());
-        drop(job);
-        let until = Instant::now() + Duration::from_secs(5);
-        while sleeper.try_wait().unwrap().is_none() {
-            assert!(Instant::now() < until, "the process outlived its job");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+    #[ignore = "needs HANDSOFF_TEST_VOICE, a folder for the voice engine, and an Italian voice"]
+    fn the_real_engine_hears_its_own_lead_in_and_nothing_else() {
+        let dir = PathBuf::from(std::env::var_os("HANDSOFF_TEST_VOICE").unwrap());
+        prepare(&dir, "it", &|_, _| {}, &AtomicBool::new(false)).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.join(LEAD_IN_WORDS)).unwrap(),
+            "Dimmi pure."
+        );
     }
 }

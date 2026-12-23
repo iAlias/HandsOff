@@ -233,37 +233,38 @@ fn the_free_voice_waits_for_deepseek_and_the_paid_one_for_gemini() {
     let _ = std::fs::remove_dir_all(profile);
 }
 
-fn voice_servers() -> usize {
+fn voice_engines() -> usize {
     let listing = std::process::Command::new("tasklist")
-        .args(["/FI", "IMAGENAME eq whisper-server.exe", "/NH"])
+        .args(["/FI", "IMAGENAME eq parakeet-cli.exe", "/NH"])
         .output()
         .unwrap();
     String::from_utf8_lossy(&listing.stdout)
-        .matches("whisper-server.exe")
+        .matches("parakeet-cli.exe")
         .count()
 }
 
-/// Fetches the real engine and model, about 200 MB, into the throwaway profile:
+/// Fetches the real engine and model, about 420 MB, into the throwaway profile:
 /// `cargo test --test settings_window_windows free_voice -- --ignored`
 #[test]
-#[ignore = "downloads about 200 MB"]
-fn the_free_voice_is_fetched_runs_with_the_session_and_never_outlives_it() {
-    assert_eq!(voice_servers(), 0, "another voice engine is running");
+#[ignore = "downloads about 420 MB"]
+fn the_free_voice_is_fetched_waits_with_the_session_and_never_outlives_it() {
+    assert_eq!(voice_engines(), 0, "another voice engine is running");
     let window = Window::open("voice-e2e", &[("DEEPSEEK_API_KEY", "sk-test")]);
     window.click(DRY_RUN);
     window.click(VOICE);
     window.click(START);
     assert!(!window.enabled(START), "preparing counts as running");
     assert!(window.enabled(STOP));
-    wait_for_secs("the session to start", 300, || {
+    wait_for_secs("the session to start", 900, || {
         window.text(LOG).contains("Dry run").then_some(())
     });
     println!("{}", window.text(LOG));
-    assert_eq!(voice_servers(), 1);
+    // One engine is ready before the first sentence, with its model loaded.
+    wait_for("the voice engine", || (voice_engines() == 1).then_some(()));
     // Stop ends the engine with the session.
     window.click(STOP);
     wait_for("the voice engine to end", || {
-        (voice_servers() == 0).then_some(())
+        (voice_engines() == 0).then_some(())
     });
     wait_for("the window to be ready again", || {
         (window.enabled(START) && !window.enabled(STOP)).then_some(())
@@ -271,13 +272,15 @@ fn the_free_voice_is_fetched_runs_with_the_session_and_never_outlives_it() {
     // Started again it is already there: no second download, and it starts.
     window.click(START);
     wait_for_secs("the second session", 60, || {
-        (voice_servers() == 1 && window.text(LOG).matches("Dry run").count() >= 2).then_some(())
+        (voice_engines() == 1 && window.text(LOG).matches("Dry run").count() >= 2).then_some(())
     });
     // A window that dies without a word takes the engine with it.
+    let profile = window.profile.clone();
     drop(window);
     wait_for("the voice engine to follow its window", || {
-        (voice_servers() == 0).then_some(())
+        (voice_engines() == 0).then_some(())
     });
+    let _ = std::fs::remove_dir_all(profile);
 }
 
 #[test]

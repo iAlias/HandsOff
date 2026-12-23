@@ -82,6 +82,12 @@ pub(super) fn move_to(x: i32, y: i32) -> Result<(), DesktopError> {
     )
 }
 
+/// No movement at all, yet the last input is then ours. Windows lets only the
+/// program that had it choose the window in front.
+pub(super) fn stay() -> Result<(), DesktopError> {
+    mouse(0, 0, 0, MOUSEEVENTF_MOVE)
+}
+
 pub(super) fn button(button: MouseButton, pressed: bool) -> Result<(), DesktopError> {
     let flags = match (button, pressed) {
         (MouseButton::Left, true) => MOUSEEVENTF_LEFTDOWN,
@@ -135,6 +141,12 @@ fn virtual_key(key: &str) -> Option<u16> {
         "pageup" => VK_PRIOR,
         "pagedown" => VK_NEXT,
         "capslock" => VK_CAPITAL,
+        "volumeup" => VK_VOLUME_UP,
+        "volumedown" => VK_VOLUME_DOWN,
+        "volumemute" => VK_VOLUME_MUTE,
+        "mediaplaypause" => VK_MEDIA_PLAY_PAUSE,
+        "medianexttrack" => VK_MEDIA_NEXT_TRACK,
+        "mediaprevtrack" => VK_MEDIA_PREV_TRACK,
         name if name.len() == 1 => {
             let byte = name.as_bytes()[0];
             if byte.is_ascii_alphanumeric() {

@@ -164,6 +164,8 @@ impl Transport {
         }
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            // Windows alone waits for 21 seconds, and someone is waiting too.
+            .connect_timeout(Duration::from_secs(8))
             .build()
             .map_err(|_| ModelError::Transport("Cannot initialize HTTP client".into()))?;
         Ok(Self {
@@ -347,6 +349,15 @@ fn with_hint(code: u16, message: String) -> String {
     }
 }
 
+/// Never the error itself, which can carry the address and what is in it.
+fn request_error(error: &reqwest::Error) -> ModelError {
+    let host = error.url().and_then(|url| url.host_str());
+    ModelError::Transport(match host {
+        Some(host) if error.is_connect() => format!("{host}{}", crate::ui_copy::UNREACHABLE),
+        _ => "HTTP request failed".into(),
+    })
+}
+
 fn ws_error(_: WsError) -> ModelError {
     ModelError::Transport("WebSocket connection failed".into())
 }
@@ -412,7 +423,7 @@ impl Records {
         let response = request
             .send()
             .await
-            .map_err(|_| ModelError::Transport("HTTP request failed".into()))?;
+            .map_err(|error| request_error(&error))?;
         if !response.status().is_success() {
             return Err(http_error(response).await);
         }

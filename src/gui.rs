@@ -7,7 +7,7 @@ use std::{
     cell::{Cell, RefCell},
     io::{BufRead, BufReader},
     os::windows::process::CommandExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Child, ChildStdin, Command, ExitCode, Stdio},
     ptr::{null, null_mut},
     sync::{
@@ -17,11 +17,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::whisper;
+use crate::voice;
 use handsoff::{
     models::routing::{TRANSCRIBER_ENV, credential_present},
     settings::{self, DEEPSEEK_KEY, Engine, GEMINI_KEY, Problem, Settings},
-    ui_copy::STATUS_PAUSED,
+    ui_copy::{STATUS_PAUSED, TAKEN_OVER, UNREACHABLE},
 };
 use windows_sys::{
     Win32::{
@@ -121,6 +121,7 @@ struct Text {
     heard: &'static str,
     rehearsed: &'static str,
     paused: &'static str,
+    taken_over: &'static str,
     dry_run_on: &'static str,
     started_typing: &'static str,
     started_voice: &'static str,
@@ -145,7 +146,7 @@ const ITALIAN: Text = Text {
     keys_note: "Restano su questo computer e vanno solo al modello che scegli.",
     usage: "Come lo usi",
     typing: "Scrivo i comandi",
-    voice: "Parlo, gratis (Whisper sul computer + DeepSeek)",
+    voice: "Parlo, gratis (voce capita sul computer + DeepSeek)",
     voice_gemini: "Parlo con Gemini Live (a pagamento)",
     dry_run: "Prova: mostra cosa farebbe, senza cliccare niente",
     agents: "Claude Code e altri agenti (MCP)",
@@ -161,19 +162,20 @@ const ITALIAN: Text = Text {
     first_run: "Per iniziare inserisci la chiave DeepSeek, poi premi Avvia. Gemini serve solo per la voce a pagamento.",
     need_key: "Manca la chiave: per scrivere i comandi serve DeepSeek o Gemini. Inseriscine una qui sopra.",
     need_deepseek: "Manca la chiave DeepSeek: capisce i comandi, anche quelli a voce. Inseriscila qui sopra.",
-    preparing: "Preparo la voce gratuita. La prima volta scarico circa 200 MB, poi parte subito.",
+    preparing: "Preparo la voce gratuita. La prima volta scarico circa 420 MB, poi parte subito.",
     downloading_engine: "Scarico il motore vocale: {}%",
     downloading_model: "Scarico il modello vocale: {}%",
     voice_failed: "Non sono riuscito a preparare la voce gratuita: {}",
     cancelled: "Annullato.",
     need_gemini: "Manca la chiave Gemini: serve per la voce. Inseriscila qui sopra.",
-    unreachable: "Da questa rete non riesco a raggiungere {}: potrebbe essere bloccato dal provider, dal router o da una VPN. Prova un'altra rete, oppure usa una chiave Gemini, che funziona anche per scrivere.",
+    unreachable: "Da questa rete non riesco a raggiungere {}: potrebbe essere bloccato dal provider o dal router. Accendi la VPN (o spegnila, se è accesa) o prova un'altra rete. In alternativa usa una chiave Gemini, che funziona anche per scrivere.",
     heard: "Ho sentito: {}",
     rehearsed: "Prova, non eseguito: {}",
     paused: "In pausa: hai usato il mouse o la tastiera, oppure c'è stato un errore. Per continuare premi Resume, accanto al pallino in alto.",
+    taken_over: "Mi sono fermato perché hai usato il mouse o la tastiera. Ti ascolto ancora.",
     dry_run_on: "PROVA ATTIVA: non apro e non clicco niente, scrivo qui cosa farei. Per usarlo davvero premi Ferma, togli la spunta a Prova e riavvia.",
     started_typing: "In esecuzione. Clicca il pallino in alto sullo schermo per scrivere un comando. Per fermarlo premi Esc due volte.",
-    started_voice: "In ascolto: parla. Clicca il pallino in alto se vuoi scrivere. Per fermarlo premi Esc due volte.",
+    started_voice: "In ascolto: parla. Se chiede conferma, di' «confermo» o «annulla». Clicca il pallino in alto se vuoi scrivere. Per chiudere premi Esc due volte.",
     ended: "Sessione terminata.",
     failed: "La sessione si è interrotta (codice {}).",
     claude_ok: "Collegato a Claude Code. Se è aperto, riavvialo per vedere HandsOff.",
@@ -195,7 +197,7 @@ const ENGLISH: Text = Text {
     keys_note: "They stay on this computer and go only to the model you choose.",
     usage: "How you use it",
     typing: "I type commands",
-    voice: "I speak, free (Whisper on this computer + DeepSeek)",
+    voice: "I speak, free (heard on this computer + DeepSeek)",
     voice_gemini: "I speak with Gemini Live (paid)",
     dry_run: "Rehearsal: show what it would do, click nothing",
     agents: "Claude Code and other agents (MCP)",
@@ -211,19 +213,20 @@ const ENGLISH: Text = Text {
     first_run: "To begin, enter your DeepSeek key, then press Start. Gemini is only for the paid voice.",
     need_key: "The key is missing: typing commands needs DeepSeek or Gemini. Enter one above.",
     need_deepseek: "The DeepSeek key is missing: it understands the commands, spoken ones too. Enter it above.",
-    preparing: "Preparing the free voice. The first time it downloads about 200 MB, then it starts at once.",
+    preparing: "Preparing the free voice. The first time it downloads about 420 MB, then it starts at once.",
     downloading_engine: "Downloading the voice engine: {}%",
     downloading_model: "Downloading the voice model: {}%",
     voice_failed: "Could not prepare the free voice: {}",
     cancelled: "Cancelled.",
     need_gemini: "The Gemini key is missing: it is needed for voice. Enter it above.",
-    unreachable: "This network cannot reach {}: it may be blocked by the provider, the router or a VPN. Try another network, or use a Gemini key, which also works for typing.",
+    unreachable: "This network cannot reach {}: the provider or the router may be blocking it. Turn your VPN on (or off, if it is on) or try another network. A Gemini key is another way, and works for typing too.",
     heard: "Heard: {}",
     rehearsed: "Dry run, not done: {}",
     paused: "Paused: you used the mouse or keyboard, or something failed. To go on, press Resume beside the dot at the top.",
+    taken_over: "I stopped because you used the mouse or the keyboard. I am still listening.",
     dry_run_on: "DRY RUN IS ON: nothing is opened or clicked, what would happen is written here. To use it for real press Stop, untick the dry run and start again.",
     started_typing: "Running. Click the dot at the top of the screen to type a command. To stop, press Esc twice.",
-    started_voice: "Listening: speak. Click the dot at the top to type instead. To stop, press Esc twice.",
+    started_voice: "Listening: speak. If it asks you to confirm, say yes or no. Click the dot at the top to type instead. To quit, press Esc twice.",
     ended: "Session ended.",
     failed: "The session stopped (code {}).",
     claude_ok: "Connected to Claude Code. If it is open, restart it to see HandsOff.",
@@ -233,6 +236,26 @@ const ENGLISH: Text = Text {
     not_saved: "Could not save: {}",
     not_started: "Could not start HandsOff: {}",
 };
+
+impl Text {
+    /// A line of the session's, in the words of this window.
+    fn line(&self, line: &str) -> String {
+        if let Some(text) = line.strip_prefix("Heard: ") {
+            self.heard.replace("{}", text)
+        } else if let Some(text) = line.strip_prefix("dry run: ") {
+            self.rehearsed.replace("{}", text)
+        } else if let Some((before, _)) = line.split_once(UNREACHABLE) {
+            let host = before.rsplit(' ').next().unwrap_or(before);
+            self.unreachable.replace("{}", host)
+        } else if line == STATUS_PAUSED {
+            self.paused.into()
+        } else if line == TAKEN_OVER {
+            self.taken_over.into()
+        } else {
+            line.into()
+        }
+    }
+}
 
 fn text() -> &'static Text {
     // SAFETY: takes no arguments.
@@ -250,14 +273,8 @@ enum Event {
     Running,
     Ended(Option<i32>),
     Claude(Result<String, String>),
-    /// The free voice engine is up, or why it is not.
-    Voice(Settings, Result<Prepared, String>),
-}
-
-/// A voice engine that is listening, and where.
-struct Prepared {
-    server: Child,
-    port: u16,
+    /// The free voice is ready in this folder, or why it is not.
+    Voice(Settings, Result<PathBuf, String>),
 }
 
 type Queue = Arc<Mutex<Vec<Event>>>;
@@ -273,8 +290,6 @@ struct Session {
     /// Held open: the session reads it, and quits when it closes.
     _stdin: ChildStdin,
     stopping: Arc<AtomicBool>,
-    /// The free voice engine, which lives and dies with the session.
-    server: Option<Arc<Mutex<Child>>>,
 }
 
 enum Kind {
@@ -424,10 +439,8 @@ struct App {
     log: RefCell<Vec<String>>,
     queue: Queue,
     steady: Cell<bool>,
-    /// Set while the free voice is being fetched or started: Stop cancels it.
+    /// Set while the free voice is being fetched or tried: Stop cancels it.
     preparing: RefCell<Option<Arc<AtomicBool>>>,
-    /// Holds the voice engine, so a window that dies takes it along.
-    job: Option<Arc<whisper::Job>>,
 }
 
 // Small safe wrappers. Each says why its one unsafe call is sound.
@@ -463,29 +476,6 @@ fn enable(h: HWND, on: bool) {
 
 fn checked(h: HWND) -> bool {
     send(h, BM_GETCHECK, 0, 0) == BST_CHECKED as isize
-}
-
-/// Fetch what the free voice needs, start it, and wait until it listens.
-fn start_voice(
-    dir: &Path,
-    language: &str,
-    progress: &dyn Fn(whisper::Step, u8),
-    cancel: &AtomicBool,
-    job: Option<&whisper::Job>,
-) -> Result<Prepared, String> {
-    let engine = whisper::ensure(dir, progress, cancel)?;
-    let port = whisper::free_port().map_err(|e| e.to_string())?;
-    let mut server = whisper::serve(&engine, language, port).map_err(|e| e.to_string())?;
-    if let Some(job) = job {
-        let _ = job.adopt(&server);
-    }
-    match whisper::wait_ready(&mut server, port, Duration::from_secs(90), cancel) {
-        Ok(()) => Ok(Prepared { server, port }),
-        Err(error) => {
-            let _ = server.kill();
-            Err(error)
-        }
-    }
 }
 
 fn open(window: HWND, target: &str) {
@@ -862,24 +852,19 @@ impl App {
         }
     }
 
-    /// Fetch the free voice engine if it is missing and start it, off the
+    /// Fetch the free voice engine if it is missing and try it, off the
     /// window's thread. `Event::Voice` says how it went.
     fn prepare(&self, settings: Settings) {
         let cancel = Arc::new(AtomicBool::new(false));
         *self.preparing.borrow_mut() = Some(cancel.clone());
         self.say(self.t.preparing);
         self.refresh_buttons();
-        let (window, queue, t, job) = (
-            self.hwnd.get() as isize,
-            self.queue.clone(),
-            self.t,
-            self.job.clone(),
-        );
-        let dir = whisper::dir_in(&self.dir);
+        let (window, queue, t) = (self.hwnd.get() as isize, self.queue.clone(), self.t);
+        let dir = voice::dir_in(&self.dir);
         let language = settings.spoken_language(t.lang);
         std::thread::spawn(move || {
             let reported = Cell::new(None::<u8>);
-            let progress = |step: whisper::Step, percent: u8| {
+            let progress = |step: voice::Step, percent: u8| {
                 // A line every fifth of each download, not one per chunk.
                 let bucket = percent / 20;
                 if reported
@@ -890,8 +875,8 @@ impl App {
                     return;
                 }
                 let line = match step {
-                    whisper::Step::Engine => t.downloading_engine,
-                    whisper::Step::Model => t.downloading_model,
+                    voice::Step::Engine => t.downloading_engine,
+                    voice::Step::Model => t.downloading_model,
                 };
                 post(
                     window,
@@ -899,15 +884,13 @@ impl App {
                     Event::Line(line.replace("{}", &percent.to_string())),
                 );
             };
-            let result = start_voice(&dir, &language, &progress, &cancel, job.as_deref());
+            let result = voice::prepare(&dir, &language, &progress, &cancel).map(|()| dir);
             post(window, &queue, Event::Voice(settings, result));
         });
     }
 
-    /// Run the session, with the free voice engine behind it when there is one.
-    fn launch(&self, settings: Settings, voice: Option<Prepared>) {
-        let endpoint = voice.as_ref().map(|v| whisper::endpoint(v.port));
-        let mut server = voice.map(|v| v.server);
+    /// Run the session, with the free voice engine when it is in `voice`.
+    fn launch(&self, settings: Settings, voice: Option<PathBuf>) {
         let spawned = std::env::current_exe().and_then(|exe| {
             let mut command = Command::new(exe);
             command
@@ -916,17 +899,14 @@ impl App {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped())
                 .creation_flags(CREATE_NO_WINDOW);
-            if let Some(endpoint) = &endpoint {
-                command.env(TRANSCRIBER_ENV, endpoint);
+            if let Some(folder) = &voice {
+                command.env(TRANSCRIBER_ENV, folder);
             }
             command.spawn()
         });
         let mut child = match spawned {
             Ok(child) => child,
             Err(error) => {
-                if let Some(server) = &mut server {
-                    let _ = server.kill();
-                }
                 self.say(&self.t.not_started.replace("{}", &error.to_string()));
                 self.refresh_buttons();
                 return;
@@ -988,11 +968,18 @@ impl App {
         } else {
             self.t.started_typing
         });
+        if settings.config.is_empty() {
+            let gemini = settings.voice && settings.engine == Engine::Gemini;
+            self.check_network(if gemini || !credential_present(DEEPSEEK_KEY) {
+                "generativelanguage.googleapis.com"
+            } else {
+                "api.deepseek.com"
+            });
+        }
         *self.session.borrow_mut() = Some(Session {
             child,
             _stdin: stdin,
             stopping: Arc::new(AtomicBool::new(false)),
-            server: server.map(|s| Arc::new(Mutex::new(s))),
         });
         self.refresh_buttons();
     }
@@ -1004,9 +991,6 @@ impl App {
         if let Some(session) = &*self.session.borrow() {
             session.stopping.store(true, Ordering::Relaxed);
             let _ = session.child.lock().unwrap().kill();
-            if let Some(server) = &session.server {
-                let _ = server.lock().unwrap().kill();
-            }
         }
     }
 
@@ -1033,34 +1017,26 @@ impl App {
         });
     }
 
-    /// Open the page where a key is made, and say so if this network cannot
-    /// reach it: the browser alone only shows an endless blank page.
-    fn get_key(&self, url: &str, host: &'static str) {
-        open(self.hwnd.get(), url);
+    /// Say so if this network cannot reach `host`. A page that stays blank, or a
+    /// command that comes to nothing, does not tell why.
+    fn check_network(&self, host: &'static str) {
         let (window, queue) = (self.hwnd.get() as isize, self.queue.clone());
-        let note = self.t.unreachable.replace("{}", host);
         std::thread::spawn(move || {
             if !settings::reachable(host, 443, Duration::from_secs(5)) {
-                post(window, &queue, Event::Line(note));
+                post(
+                    window,
+                    &queue,
+                    Event::Problem(format!("{host}{UNREACHABLE}")),
+                );
             }
         });
     }
 
     fn event(&self, event: Event) {
         match event {
-            Event::Line(line) => {
-                if let Some(text) = line.strip_prefix("Heard: ") {
-                    self.say(&self.t.heard.replace("{}", text));
-                } else if let Some(text) = line.strip_prefix("dry run: ") {
-                    self.say(&self.t.rehearsed.replace("{}", text));
-                } else if line == STATUS_PAUSED {
-                    self.say(self.t.paused);
-                } else {
-                    self.say(&line);
-                }
-            }
+            Event::Line(line) => self.say(&self.t.line(&line)),
             Event::Problem(line) => {
-                self.say(&line);
+                self.say(&self.t.line(&line));
                 // The session keeps running, paused, behind a minimized window:
                 // without this the reason is written where nobody looks.
                 // SAFETY: this window.
@@ -1082,9 +1058,6 @@ impl App {
             }
             Event::Ended(code) => {
                 let session = self.session.borrow_mut().take();
-                if let Some(server) = session.as_ref().and_then(|s| s.server.as_ref()) {
-                    let _ = server.lock().unwrap().kill();
-                }
                 let stopped = session
                     .as_ref()
                     .is_some_and(|s| s.stopping.load(Ordering::Relaxed));
@@ -1112,12 +1085,8 @@ impl App {
                     .take()
                     .is_some_and(|flag| flag.load(Ordering::Relaxed));
                 match result {
-                    Ok(mut voice) if cancelled => {
-                        let _ = voice.server.kill();
-                        self.say(self.t.cancelled);
-                    }
+                    _ if cancelled => self.say(self.t.cancelled),
                     Ok(voice) => return self.launch(settings, Some(voice)),
-                    Err(_) if cancelled => self.say(self.t.cancelled),
                     Err(why) => self.say(&self.t.voice_failed.replace("{}", &why)),
                 }
                 self.refresh_buttons();
@@ -1144,12 +1113,13 @@ impl App {
                     unsafe { InvalidateRect(h, null(), 1) };
                 }
             }
-            ID_GET_DEEPSEEK => self.get_key(
-                "https://platform.deepseek.com/api_keys",
-                "platform.deepseek.com",
-            ),
+            ID_GET_DEEPSEEK => {
+                open(self.hwnd.get(), "https://platform.deepseek.com/api_keys");
+                self.check_network("platform.deepseek.com");
+            }
             ID_GET_GEMINI => {
-                self.get_key("https://aistudio.google.com/apikey", "aistudio.google.com")
+                open(self.hwnd.get(), "https://aistudio.google.com/apikey");
+                self.check_network("aistudio.google.com");
             }
             ID_BROWSE => {
                 if let Some(file) = choose_file(self.hwnd.get()) {
@@ -1292,7 +1262,6 @@ pub fn run() -> ExitCode {
             queue: Queue::default(),
             steady: Cell::new(false),
             preparing: RefCell::new(None),
-            job: whisper::Job::new().ok().map(Arc::new),
         }));
         let title = wide("HandsOff");
         let hwnd = CreateWindowExW(
@@ -1347,4 +1316,25 @@ pub fn run() -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_the_session_writes_is_told_in_the_words_of_the_window() {
+        for (line, told) in [
+            ("Heard: Apri YouTube.", "Ho sentito: Apri YouTube."),
+            (TAKEN_OVER, ITALIAN.taken_over),
+            (STATUS_PAUSED, ITALIAN.paused),
+            ("Listening", "Listening"),
+        ] {
+            assert_eq!(ITALIAN.line(line), told);
+        }
+        let told = ITALIAN
+            .line("Model transport failed: api.deepseek.com cannot be reached from this network");
+        assert!(told.contains("raggiungere api.deepseek.com:"), "{told}");
+        assert!(told.contains("VPN"), "{told}");
+    }
 }

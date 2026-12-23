@@ -24,7 +24,7 @@ use handsoff::{
         brain::spoken::Spoken,
     },
     overlay::{OverlayEvent, OverlayShape, PillState},
-    ui_copy::ERR_DRIFT_CANCELLED,
+    ui_copy::{ERR_DRIFT_CANCELLED, TAKEN_OVER},
 };
 use tokio::sync::Semaphore;
 use tokio::time::{Instant, timeout};
@@ -1504,7 +1504,7 @@ async fn with_stalled_audio(
 }
 
 #[tokio::test(start_paused = true)]
-async fn physical_input_during_local_speech_cleanup_still_takes_over() {
+async fn physical_input_during_local_speech_cleanup_leaves_the_microphone_open() {
     for kind in [
         key("Key"),
         InputKind::Motion { dx: 10., dy: 0. },
@@ -1529,14 +1529,12 @@ async fn physical_input_during_local_speech_cleanup_still_takes_over() {
         until_logged(&io, "flushing").await;
         tokio::time::advance(Duration::from_millis(50)).await;
         io.physical(kind);
-        assert_eq!(control.status().await.unwrap().state, SessionState::Paused);
-        assert!(
-            io.brains.lock().unwrap()[0]
-                .0
-                .cancellation_token
-                .is_cancelled()
+        assert_eq!(
+            control.status().await.unwrap().state,
+            SessionState::Listening
         );
-        assert!(io.speech_tokens.lock().unwrap()[0].is_cancelled());
+        assert!(first_turn_cancelled(&io));
+        assert!(!io.speech_tokens.lock().unwrap()[0].is_cancelled());
     }
 }
 
@@ -4864,4 +4862,465 @@ async fn a_dry_run_sends_no_input_and_launches_nothing() {
     // The same request as an instant command has no model to inform.
     control.command("Apri un browser.".into()).await.unwrap();
     assert!(io.applied.lock().unwrap().is_empty());
+}
+
+/// A microphone like the real one: it holds 160 ms, and what finds no room is lost.
+struct Mic {
+    io: Arc<Harness>,
+    to: std::sync::Mutex<Vec<tokio::sync::mpsc::Sender<Result<Pcm, AudioError>>>>,
+}
+
+impl Mic {
+    fn opened(&self) -> usize {
+        self.to.lock().unwrap().len()
+    }
+    /// One block of 20 ms. `false` if it was lost.
+    fn hears(&self, block: Pcm) -> bool {
+        let to = self.to.lock().unwrap();
+        to.last().unwrap().try_send(Ok(block)).is_ok()
+    }
+    fn fails(&self) {
+        let to = self.to.lock().unwrap();
+        let _ = to
+            .last()
+            .unwrap()
+            .try_send(Err(AudioError::Capture("unplugged".into())));
+    }
+}
+
+impl AudioBackend for Mic {
+    fn capture_16k(&self) -> BoxStream<'static, Result<Pcm, AudioError>> {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        self.to.lock().unwrap().push(tx);
+        futures::stream::poll_fn(move |cx| rx.poll_recv(cx)).boxed()
+    }
+    fn play_24k(&self, _: Pcm) -> BoxFuture<'_, Result<(), AudioError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn flush_playback(&self) -> BoxFuture<'_, Result<(), AudioError>> {
+        self.io.flush_playback()
+    }
+    fn is_playing(&self) -> bool {
+        false
+    }
+}
+
+/// Every block is a sentence, and each takes this long to understand.
+struct SlowEar(Duration);
+
+const FAILS: i16 = 0;
+const DRAFT: i16 = 1;
+const YES: i16 = 2;
+const NO: i16 = 3;
+const STOP: i16 = 4;
+const NOISE: i16 = 9;
+
+impl handsoff::models::Speech for SlowEar {
+    fn open(&self, _: Ctx, input: Input<Pcm>) -> Output<handsoff::models::SpeechEvent> {
+        use handsoff::models::SpeechEvent::{Final, SpeechStarted};
+        let takes = self.0;
+        input
+            .then(move |block| async move {
+                tokio::time::sleep(takes).await;
+                let words = match block[0] {
+                    FAILS => {
+                        return vec![Err(ModelError::Unavailable("speech engine".into()))];
+                    }
+                    DRAFT => "draft",
+                    YES => "Sì, confermo.",
+                    NO => "No.",
+                    STOP => "Fermati!",
+                    _ => return Vec::new(),
+                };
+                // A transcriber only knows that someone spoke once it has read it.
+                vec![Ok(SpeechStarted), Ok(Final(words.into()))]
+            })
+            .flat_map(futures::stream::iter)
+            .boxed()
+    }
+}
+
+/// A session that only writes, with a transcriber: the free voice.
+async fn hands_free(takes: Duration) -> (Arc<Harness>, Arc<Mic>, ControlHandle) {
+    let io = Arc::new(Harness {
+        capabilities: ModelCapabilities {
+            speech_input: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let mic = Arc::new(Mic {
+        io: io.clone(),
+        to: Default::default(),
+    });
+    let control = start_control(
+        config(),
+        io.clone(),
+        io.clone(),
+        Some(mic.clone()),
+        ModelBundle {
+            speech: Arc::new(SlowEar(takes)),
+            brain: io.clone(),
+            motor: io.clone(),
+            verify: io.clone(),
+            capabilities: io.capabilities,
+        },
+    )
+    .await
+    .unwrap();
+    (io, mic, control)
+}
+
+/// The same, with a command already given to the model.
+async fn asked() -> (Arc<Harness>, Arc<Mic>, ControlHandle) {
+    let (io, mic, control) = hands_free(Duration::ZERO).await;
+    assert!(mic.hears(vec![DRAFT]));
+    until_inputs(&io, 2).await;
+    (io, mic, control)
+}
+
+fn first_turn_cancelled(io: &Harness) -> bool {
+    io.brains.lock().unwrap()[0]
+        .0
+        .cancellation_token
+        .is_cancelled()
+}
+
+/// Whether the session, whatever it went through, still takes a command.
+async fn still_listens(io: &Harness, mic: &Mic) {
+    let before = io.brains.lock().unwrap().len();
+    assert!(mic.hears(vec![DRAFT]), "the microphone is closed");
+    timeout(Duration::from_secs(2), async {
+        while io.brains.lock().unwrap().len() == before {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("nobody heard the next command");
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_is_said_while_a_sentence_is_being_understood_is_not_lost() {
+    let (_io, mic, _control) = hands_free(Duration::from_secs(3)).await;
+    let mut lost = 0;
+    for _ in 0..100 {
+        lost += usize::from(!mic.hears(vec![NOISE]));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(lost, 0, "blocks of 20 ms");
+}
+
+fn hands() -> [InputKind; 4] {
+    [
+        InputKind::Motion { dx: 40., dy: 0. },
+        key("Key"),
+        InputKind::Button {
+            button: MouseButton::Left,
+            pressed: true,
+            on_overlay: false,
+        },
+        InputKind::Scroll { delta: 1 },
+    ]
+}
+
+/// The model types something that is still going on, or that is over.
+async fn model_types(io: &Harness, control: &ControlHandle, text: &str) {
+    let (_, brain) = io.brains.lock().unwrap()[0].clone();
+    brain
+        .unbounded_send(BrainEvent::Update {
+            envelope: envelope(&control.status().await.unwrap()),
+            update: Update::Ready(Action::Text(text.into())),
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn taking_over_stops_an_action_and_not_the_listening() {
+    for kind in hands() {
+        let (io, mic, control) = asked().await;
+        let mut events = control.events().await.unwrap();
+        model_types(&io, &control, "slow").await;
+        until_logged(&io, "holding").await;
+        io.physical(kind);
+        until_state(&control, SessionState::Listening).await;
+        assert!(first_turn_cancelled(&io));
+        still_listens(&io, &mic).await;
+        assert_eq!(mic.opened(), 1);
+        // Nothing else says why it was left undone.
+        let said = std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|event| matches!(event, SessionEvent::Error(why) if why == TAKEN_OVER));
+        assert_eq!(said.count(), 1);
+    }
+}
+
+/// Whoever speaks still has a hand on the mouse, and other things to do until
+/// something happens.
+#[tokio::test]
+async fn using_the_computer_while_the_model_thinks_changes_nothing() {
+    for (number, kind) in hands().into_iter().enumerate() {
+        let (io, mic, control) = asked().await;
+        io.physical(kind.clone());
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+        assert!(!first_turn_cancelled(&io));
+
+        // Once it has begun, a click or a key says "leave it to me".
+        model_types(&io, &control, "a").await;
+        until_inputs(&io, 3).await;
+        io.physical(kind);
+        if number == 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(control.status().await.unwrap().state, SessionState::Running);
+        } else {
+            until_state(&control, SessionState::Listening).await;
+            assert!(first_turn_cancelled(&io));
+        }
+        still_listens(&io, &mic).await;
+    }
+}
+
+#[tokio::test]
+async fn an_error_is_reported_and_the_session_keeps_listening() {
+    let (io, mic, control) = asked().await;
+    let mut events = control.events().await.unwrap();
+    // The model breaks its own protocol: a session that is typed to would pause.
+    let (_, brain) = io.brains.lock().unwrap()[0].clone();
+    for call in 0..40 {
+        let mut header = envelope(&control.status().await.unwrap());
+        header.command_id = format!("call-{call}");
+        let _ = brain.unbounded_send(BrainEvent::Update {
+            envelope: header,
+            update: Update::Ready(Action::Text("slow".into())),
+        });
+    }
+    let error = timeout(Duration::from_secs(2), async {
+        loop {
+            if let SessionEvent::Error(error) = events.recv().await.unwrap() {
+                break error;
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(error, "Too many queued updates");
+    until_state(&control, SessionState::Listening).await;
+    still_listens(&io, &mic).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_lost_microphone_is_opened_again_and_reported_once() {
+    let (io, mic, control) = hands_free(Duration::ZERO).await;
+    let mut events = control.events().await.unwrap();
+    for opened in 2..5 {
+        mic.fails();
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(control.status().await.unwrap().state, SessionState::Ready);
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(mic.opened(), opened);
+    }
+    assert!(mic.hears(vec![NOISE]));
+    tokio::time::sleep(Duration::from_millis(10)).await;
+    assert_eq!(
+        control.status().await.unwrap().state,
+        SessionState::Listening
+    );
+    let mut seen = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        seen.push(format!("{event:?}"));
+    }
+    assert_eq!(
+        seen,
+        [
+            r#"Error("Audio capture failed: unplugged")"#,
+            "State(Ready)",
+            "State(Listening)"
+        ]
+    );
+    still_listens(&io, &mic).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sentence_that_could_not_be_read_does_not_leave_the_session_deaf() {
+    let (io, mic, control) = hands_free(Duration::ZERO).await;
+    let mut events = control.events().await.unwrap();
+    let mut errors = || {
+        std::iter::from_fn(|| events.try_recv().ok())
+            .filter(|event| matches!(event, SessionEvent::Error(_)))
+            .count()
+    };
+    for (round, reported) in [1, 0, 0].into_iter().enumerate() {
+        assert!(mic.hears(vec![FAILS]));
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(errors(), reported, "round {round}");
+    }
+    still_listens(&io, &mic).await;
+    // It worked in between, so this is news.
+    assert!(mic.hears(vec![FAILS]));
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(errors(), 1);
+}
+
+#[tokio::test]
+async fn a_confirmation_can_be_answered_by_voice() {
+    for (answer, applied) in [(YES, 1), (NO, 0), (STOP, 0)] {
+        let (io, mic, control) = hands_free(Duration::ZERO).await;
+        review(&control, delete()).await;
+        assert!(mic.hears(vec![answer]));
+        timeout(Duration::from_secs(2), async {
+            while control.status().await.unwrap().review_id.is_some()
+                || io.applied.lock().unwrap().len() < applied
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the answer was not heard");
+        assert_eq!(io.applied.lock().unwrap().len(), applied);
+        assert!(
+            io.brains.lock().unwrap().is_empty(),
+            "no need for the model"
+        );
+        still_listens(&io, &mic).await;
+    }
+}
+
+#[tokio::test]
+async fn another_request_takes_the_place_of_the_question() {
+    let (io, mic, control) = hands_free(Duration::ZERO).await;
+    review(&control, delete()).await;
+    still_listens(&io, &mic).await;
+    assert_eq!(control.status().await.unwrap().review_id, None);
+    assert!(io.applied.lock().unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unanswered_question_expires_and_the_session_keeps_listening() {
+    let (io, mic, control) = hands_free(Duration::ZERO).await;
+    review(&control, delete()).await;
+    tokio::time::sleep(config().review_timeout * 2 + Duration::from_secs(1)).await;
+    let status = control.status().await.unwrap();
+    assert_eq!(
+        (status.state, status.review_id),
+        (SessionState::Listening, None)
+    );
+    assert!(io.applied.lock().unwrap().is_empty());
+    still_listens(&io, &mic).await;
+}
+
+/// A page with an advertisement or a blinking caret never stays the same for
+/// as long as an answer takes. The window and what is under the pointer must.
+#[tokio::test]
+async fn a_spoken_yes_is_for_the_same_window_and_the_same_control() {
+    for (change, applied) in [("picture", 1), ("window", 0), ("control", 0)] {
+        let (io, mic, control) = hands_free(Duration::ZERO).await;
+        let button = |name: &str| Element {
+            name: name.into(),
+            role: Role::Button,
+            bounds: Rect {
+                x: 200,
+                y: 200,
+                width: 200,
+                height: 100,
+            },
+            enabled: true,
+        };
+        *io.controls.lock().unwrap() = vec![button("Delete account")];
+        review(
+            &control,
+            Update::Ready(Action::Click {
+                target: Target::Point(NormPoint { x: 0.5, y: 0.5 }),
+                button: MouseButton::Left,
+                count: 1,
+            }),
+        )
+        .await;
+        match change {
+            "picture" => io.pixel.store(255, Ordering::Relaxed),
+            "window" => io.window.store(2, Ordering::Relaxed),
+            _ => *io.controls.lock().unwrap() = vec![button("Pay now")],
+        }
+        assert!(mic.hears(vec![YES]));
+        timeout(Duration::from_secs(2), async {
+            while control.status().await.unwrap().review_id.is_some()
+                || io.applied.lock().unwrap().len() < applied
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect(change);
+        assert_eq!(io.applied.lock().unwrap().len(), applied, "{change}");
+        still_listens(&io, &mic).await;
+    }
+}
+
+#[tokio::test]
+async fn told_to_stop_it_stops_without_asking_the_model() {
+    let (io, mic, control) = asked().await;
+    assert!(mic.hears(vec![STOP]));
+    until_state(&control, SessionState::Listening).await;
+    assert!(first_turn_cancelled(&io));
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(io.brains.lock().unwrap().len(), 1);
+    still_listens(&io, &mic).await;
+}
+
+/// "Open YouTube", a breath, "and search for Ligabue": the second half comes
+/// while the first is with the model, and means nothing without it.
+#[tokio::test]
+async fn words_cut_short_by_the_next_ones_go_on_with_them() {
+    let words =
+        |io: &Harness| match io
+            .brain_inputs
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find_map(|i| match i {
+                BrainInput::Text(text) => Some(text.clone()),
+                _ => None,
+            }) {
+            Some(text) => text,
+            None => panic!("the model was not asked"),
+        };
+    let (io, mic, _control) = asked().await;
+    still_listens(&io, &mic).await;
+    until_inputs(&io, 4).await;
+    assert_eq!(words(&io), "draft draft");
+
+    // Told to stop, nothing goes on.
+    let (io, mic, control) = asked().await;
+    assert!(mic.hears(vec![STOP]));
+    until_state(&control, SessionState::Listening).await;
+    still_listens(&io, &mic).await;
+    until_inputs(&io, 4).await;
+    assert_eq!(words(&io), "draft");
+
+    // Something was done about them: asking twice could do it twice.
+    let (io, mic, control) = asked().await;
+    let key = Update::Ready(Action::Key {
+        chord: vec!["a".into()],
+    });
+    queue_brain_update(&io, &control, key).await;
+    timeout(Duration::from_secs(2), async {
+        while io.applied.lock().unwrap().is_empty() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the key was never pressed");
+    let before = io.brain_inputs.lock().unwrap().len();
+    still_listens(&io, &mic).await;
+    until_inputs(&io, before + 2).await;
+    assert_eq!(words(&io), "draft");
+}
+
+#[tokio::test]
+async fn closing_the_text_box_goes_back_to_listening() {
+    let (io, mic, control) = hands_free(Duration::ZERO).await;
+    io.hud.push(OverlayEvent::BeginEdit);
+    until_state(&control, SessionState::Editing).await;
+    io.hud.push(OverlayEvent::CancelEdit);
+    until_state(&control, SessionState::Listening).await;
+    still_listens(&io, &mic).await;
 }

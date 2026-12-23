@@ -404,3 +404,101 @@ async fn short_100ms_warm_up_at_502_rms_segments_speech_at_400ms_pause() {
     let wav = server.await.unwrap();
     assert!(wav.len() <= 3 * BLOCK + short_speech.len() + PAUSE + 5 * BLOCK);
 }
+
+async fn whisper_server() -> (Arc<dyn Speech>, TcpListener) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let profile = ProfileConfig {
+        adapter: "whisper-server".into(),
+        model: Some("base".into()),
+        endpoint: Some(format!("http://{}/v1", listener.local_addr().unwrap())),
+        api_key_env: None,
+        thinking: None,
+        reasoning_effort: None,
+    };
+    (speech::build(&profile, None).unwrap(), listener)
+}
+
+/// The limit is for a server that never answers, not for a quiet room.
+#[tokio::test]
+async fn an_open_microphone_outlives_the_time_limit_of_one_request() {
+    let (stt, listener) = whisper_server().await;
+    let server =
+        tokio::spawn(async move { reply(&listener, true, "200 OK", r#"{"text":"ciao"}"#).await });
+    let (mic, pcm) = unbounded();
+    let ctx = Ctx {
+        deadline: Instant::now() + Duration::from_millis(200),
+        ..context()
+    };
+    let mut events = stt.open(ctx, pcm.boxed());
+    let quiet = tokio::time::timeout(Duration::from_millis(400), events.try_next()).await;
+    assert!(quiet.is_err(), "the stream ended by itself: {quiet:?}");
+    mic.unbounded_send([speech_clip(), vec![0; BLOCK * 35]].concat())
+        .unwrap();
+    assert_eq!(
+        events.take(3).try_collect::<Vec<_>>().await.unwrap(),
+        transcript("ciao")
+    );
+    server.await.unwrap();
+}
+
+/// "Cerca le previsioni del", a breath, "tempo di Roma": one request, not two.
+#[tokio::test]
+async fn a_sentence_that_cannot_end_there_waits_for_the_rest() {
+    let (stt, listener) = whisper_server().await;
+    let server = tokio::spawn(async move {
+        let first = reply(
+            &listener,
+            true,
+            "200 OK",
+            r#"{"text":"Cerca le previsioni del"}"#,
+        )
+        .await;
+        let whole = reply(
+            &listener,
+            true,
+            "200 OK",
+            r#"{"text":"Cerca le previsioni del tempo di Roma."}"#,
+        )
+        .await;
+        (first.len(), whole.len())
+    });
+    let pcm = [
+        speech_clip(),
+        vec![0; BLOCK * 45],
+        speech_clip(),
+        vec![0; BLOCK * 35],
+    ]
+    .concat();
+    let events = stt
+        .open(context(), stream::iter(vec![pcm]).boxed())
+        .try_collect::<Vec<_>>()
+        .await
+        .unwrap();
+    assert_eq!(events, transcript("Cerca le previsioni del tempo di Roma."));
+    let (first, whole) = server.await.unwrap();
+    assert!(whole > first + speech_clip().len(), "{first} then {whole}");
+}
+
+/// Nothing more came, or the microphone was closed: what was said is all of it.
+#[tokio::test]
+async fn an_unfinished_sentence_is_not_waited_for_forever() {
+    for (quiet, closed) in [(BLOCK * 150, false), (BLOCK * 40, true)] {
+        let (stt, listener) = whisper_server().await;
+        let server = tokio::spawn(async move {
+            reply(&listener, true, "200 OK", r#"{"text":"Apri il"}"#).await;
+        });
+        let (mic, pcm) = unbounded();
+        mic.unbounded_send([speech_clip(), vec![0; quiet]].concat())
+            .unwrap();
+        let open = (!closed).then_some(mic);
+        let events = stt
+            .open(context(), pcm.boxed())
+            .take(3)
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        assert_eq!(events, transcript("Apri il"));
+        server.await.unwrap();
+        drop(open);
+    }
+}

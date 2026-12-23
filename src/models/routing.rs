@@ -10,8 +10,8 @@ use super::{
 };
 pub use super::{ProfileConfig, Routes, RoutingConfig};
 
-/// Where an OpenAI-compatible transcriber listens, for example a local
-/// whisper.cpp server. Set by the settings window; usable from a terminal too.
+/// The folder of the voice engine, set by the settings window, or the address
+/// of an OpenAI-compatible transcriber such as a local whisper.cpp server.
 pub const TRANSCRIBER_ENV: &str = "HANDSOFF_STT_ENDPOINT";
 
 /// Local observations, direct coordinates and OS checks work without credentials.
@@ -69,9 +69,11 @@ impl RoutingConfig {
             && !text_only
             && config.profiles.contains_key("fast")
         {
-            let mut stt = ProfileConfig::new("whisper-server");
+            let server = endpoint.contains("://");
+            let adapter = if server { "whisper-server" } else { "parakeet" };
+            let mut stt = ProfileConfig::new(adapter);
             stt.endpoint = Some(endpoint.into());
-            stt.model = Some("whisper-1".into());
+            stt.model = server.then(|| "whisper-1".into());
             config.profiles.insert("stt".into(), stt);
             config.routing.speech = "stt".into();
             config.routing.brain = "fast".into();
@@ -138,7 +140,10 @@ fn validate(profile: &ProfileConfig) -> Result<(), ModelError> {
             "Expected an environment variable name".into(),
         ));
     }
-    if let Some(endpoint) = &profile.endpoint {
+    // The voice engine's endpoint is a folder.
+    if profile.adapter != "parakeet"
+        && let Some(endpoint) = &profile.endpoint
+    {
         brain::transport::parse_endpoint(endpoint)?;
     }
     Ok(())
@@ -432,6 +437,18 @@ mod tests {
         assert_eq!(stt.endpoint.as_deref(), Some(endpoint));
         validate(&stt).unwrap();
         // A loopback server needs no key, and never receives the OpenAI one.
+        assert_eq!(stt.credential_env(), None);
+
+        // The engine of the settings window is a folder, not a server.
+        let folder = r"C:\Users\me\.config\handsoff\voice";
+        let config = config_for(false, true, true, Some(folder));
+        assert_eq!(config.routing.speech, "stt");
+        let stt = config.profile("stt").unwrap();
+        assert_eq!(
+            (stt.adapter.as_str(), stt.endpoint.as_deref()),
+            ("parakeet", Some(folder))
+        );
+        validate(&stt).unwrap();
         assert_eq!(stt.credential_env(), None);
     }
 
